@@ -125,7 +125,7 @@ Backups are a nicety, not a requirement: the data is public and re-ingesting rep
 ## Service surface
 
 Read queries over Rayforce IPC, the transport Terminal already uses for chart history
-(`app/src/rayforce_history.rs`, `services/rayforce/history.rfl`) **[repo]**. A Rayforce process
+(`app/src/rayforce_history.rs`, which calls the dm bars service directly) **[repo]**. A Rayforce process
 loads `query.rfl`, which answers named functions; the Rust ingester owns the database file and the
 RFL side reads a snapshot it exports on each refresh (or queries SQLite through a small Rust
 function surface — see open questions).
@@ -141,7 +141,7 @@ function surface — see open questions).
 
 Shapes follow the history service: a dict with a `page` key holding tables, timestamps as
 Rayforce temporals, symbol columns for tickers and parties. The limit is clamped per function,
-as `bar_history_v1` clamps to 5,000.
+as the chart history client clamps its limit to 5,000.
 
 Versioning: the `_v1` suffix stays, and a breaking change adds `_v2` rather than changing a
 column, matching the history service's contract **[repo]**.

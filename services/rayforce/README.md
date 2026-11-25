@@ -1,84 +1,80 @@
-# Local Rayforce chart history
+# Chart history from the Rayforce front process
 
-Terminal and standalone clients use native Rayforce IPC over TCP. The local
-service reads a configuration file and loads a routing script that defines `bar_source(series, before, limit)`.
-The included Coinlake route forwards to a `bars_history` IPC endpoint for one
-listing at the 1H chart interval.
-Run from `services/rayforce`. Copy the example once and edit the
-upstream and listing in your local copy:
+Terminal's data comes from one Rayforce process, the **front** (`ocaml/src/rftp/rfl/front.rfl`
+in deepmarker/dm). It is the only address Terminal is configured with. It holds no data: it
+describes what the host serves, lists the listings, and answers history by asking the service
+that owns the data (today the bars service; quotes, book and congress follow the same way).
 
-```sh
-cd services/rayforce
-cp -n history.example.rfl history.config.rfl
-rayforce -c 1 -p 127.0.0.1:5017 history.rfl -- --config history.config.rfl
-```
-
-Pass a relative or absolute path after `-- --config`. Without that option,
-`history.rfl` uses `history.config.rfl` in the working directory. It parses the
-chosen file with `read-value`.
-The file contains data only. The listener address stays on Rayforce's command
-line.
-
-For example, a standalone Rayforce client can call:
+Terminal holds no venue, symbol or series. A chart's market key (`BTCUSD Curncy`) goes to the
+front as it is, and the front resolves it, as an alias or as a `VENUE/SYMBOL` listing
+(`BFU/BTCUSDT`). Spot and perpetual stay distinct because the front's listings are. Which keys
+exist, what they are called and what they cover come from the front's `front_listings`.
 
 ```lisp
-(.ipc.transport 'tcp)
-(set h (.ipc.open "127.0.0.1:5017" 1000))
-(.ipc.send h (list 'bar_history_v1 'coinlake_bfu_btcusdt_1h null 500) 5000)
+(front_listings null 5000)                              ; the listings and aliases it serves
+(front_history "BTCUSD Curncy" 0D01:00:00 null 500)     ; the newest 500 hourly bars
+(front_history "BTCUSD Curncy" 0D01:00:00 end 500)      ; scrollback: end is exclusive
 ```
 
-The first parameter is an opaque series symbol assigned by the operator. Give
-different listings, feeds, intervals, adjustment modes or sessions different
-series IDs. The second parameter is an exclusive Rayforce timestamp for
-scrollback, or null for the latest page. The limit is 1 to 5000.
+Timeframes map to a timespan (1m to 1D) or to the calendar buckets `'week` and `'month`; the
+service rolls up any resolution it does not store. Nothing is synthesized: an hour without a
+trade has no bar. A listing the front does not know is refused, never answered with invented
+bars.
 
-The reply is a dictionary with `page`, `fetched_at`, and `cache_hit`. A routing
-script returns the `page` dictionary with `bars`, `coverage_start`,
-`coverage_end`, and `has_more`. Bars are a table with a timestamp column
-`ts` and F64 columns `open`, `high`, `low`, `close`, and `volume`.
-Coverage describes the available upstream history and can be null. For
-scrollback, pass the oldest returned bar timestamp as the next cutoff.
+## Configure the desktop client
 
-The cache holds up to 64 exact request pages in memory for one minute. Repeating
-a fresh request uses that page even if the upstream is down. After expiry,
-the service needs a working upstream. Restarting the local process clears the cache.
-
-To configure the desktop Terminal client, create `terminal.toml` in the same
-directory as `prefs.toml` (typically `~/.config/terminal/` on Linux):
+`prefs.toml`, in the directory of `settings.toml` (typically `~/.config/terminal/` on Linux),
+has one table:
 
 ```toml
-[rayforce_history]
-port = 5017
-chart_key = "BTCUSD Curncy"
-series = "coinlake_bfu_btcusdt_1h"
+[data]
+rayforce = "127.0.0.1:5017"
 ```
 
-Set `chart_key` to the exact Terminal market key you want to map to the service's
-configured listing. Choose this mapping deliberately: a spot listing and a
-perpetual on the same underlying are distinct. The configured chart reads its
-initial history and scrollback through Rayforce IPC. It does not attach a live
-feed.
+It is the app's file: the app keeps the table when it saves its preferences. Without it, or with
+no `rayforce` key, the built-in providers serve every chart. With it, the keys the front lists
+are served by the front and the others by the built-in providers.
 
-Build with `cargo run --locked --features rayforce-history`. The client is
-`rayforce-rs-ipc`, fetched from <https://github.com/deepmarker/rayforce-rs-ipc> at
-the revision pinned in `app/Cargo.toml`: a TCP connection and the wire format, no
-C library, no embedded engine, and nothing to build beyond the crate itself. An
-absent `terminal.toml` or absent `[rayforce_history]` table leaves the existing
-chart provider active.
+- The front's key list is asked for once a minute. A front that has never been reached serves
+  nothing, so the built-in providers answer until it is. A front that goes away keeps the keys
+  it served, and their charts report the failure instead of showing another source's bars.
+- The chart reads its initial history and scrollback through Rayforce IPC. It attaches no live
+  feed.
 
-Working on the client? Point the build at a local checkout rather than editing
-the pin:
+Build with `cargo run --locked --features rayforce-history`. The client is `rayforce-rs-ipc`,
+fetched from <https://github.com/deepmarker/rayforce-rs-ipc> at the revision pinned in
+`app/Cargo.toml`: a TCP connection and the wire format, with no C library and no embedded
+engine.
+
+## Run the front
+
+On the host that holds the data, see the "Front process" and "Historical bars service" sections
+of `ocaml/src/rftp/README.md` in dm. In short, `bars.rfl` serves the bars databases and the
+front, configured with where bars listens and the aliases, answers Terminal:
+
+```sh
+RFTP_CONFIG=/etc/deepmarker/rftp.rfl rayforce -p 127.0.0.1:5017 rfl/front.rfl
+```
+
+## Test the client
+
+`front.stub.rfl` stands in for the front with fixed answers, so the client can be tested against
+a real engine (`app/src/rayforce_history.rs` includes it):
+
+```sh
+rayforce -p 5017 front.stub.rfl
+```
+
+With a front running over real data, name its port to run the live test too:
+
+```sh
+TERMINAL_FRONT_PORT=5017 cargo test --features rayforce-history -p terminal rayforce_history
+```
+
+Working on the client? Point the build at a local checkout rather than editing the pin:
 
 ```toml
 # .cargo/config.toml
 [patch."https://github.com/deepmarker/rayforce-rs-ipc"]
 rayforce-rs-ipc = { path = "../rayforce-rs-ipc" }
-```
-
-`history.stub.rfl` is a stand-in for `history.rfl` with one fixed page and no
-upstream, so the desktop's history client can be tested against a real engine
-(`app/src/rayforce_history.rs` includes it):
-
-```sh
-rayforce -p 5017 history.stub.rfl
 ```
