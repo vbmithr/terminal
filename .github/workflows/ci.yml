@@ -91,8 +91,6 @@ jobs:
       - run: cargo build --release --workspace --all-targets
       - run: cargo test --release --workspace
       - run: cargo clippy --release --workspace --all-targets -- -D warnings
-      - name: The protocol crate builds for the browser
-        run: cargo build -p tr-proto --target wasm32-unknown-unknown
       - name: The Hyperliquid crate builds for the browser
         run: cargo build -p tr-hl --target wasm32-unknown-unknown && cargo clippy -p tr-hl --target wasm32-unknown-unknown -- -D warnings
       - name: The wallet crate builds for the browser

@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use tokio::sync::mpsc;
 use tr_core::{Bar, Timeframe, sample};
 
-use crate::{LiveFeed, MarketData, OptionChain, OrderBook, Quote, is_perp, perp_needs_server, rt, security};
+use crate::{LiveFeed, MarketData, OptionChain, OrderBook, Quote, is_perp, perp_unsupported, rt, security};
 
 /// Deterministic synthetic data anchored at a fixed "now" per process, so paging is
 /// consistent: page N+1 is exactly the bars preceding page N. Levels and volatility
@@ -48,10 +48,10 @@ impl MarketData for SampleProvider {
         "sample"
     }
 
-    /// HIP-3 perps have no sample data: only the Terminal server provides them.
+    /// HIP-3 perps have no sample data.
     async fn history(&self, symbol: &str, tf: Timeframe, end: Option<i64>, limit: usize) -> Result<Vec<Bar>> {
         if is_perp(symbol) {
-            return Err(perp_needs_server(symbol));
+            return Err(perp_unsupported(symbol));
         }
         Ok(crate::clip(self.bars(symbol, tf), end, limit))
     }
@@ -72,7 +72,7 @@ impl MarketData for SampleProvider {
     /// A synthetic chain priced with Black-Scholes around the last price.
     async fn options(&self, symbol: &str, expiration: Option<i64>) -> Result<OptionChain> {
         if is_perp(symbol) {
-            return Err(perp_needs_server(symbol));
+            return Err(perp_unsupported(symbol));
         }
         let spot = self.bars(symbol, Timeframe::D1).last().map(|b| b.close).unwrap_or(100.0);
         Ok(simulated_chain(symbol, spot, expiration, chrono::Utc::now().timestamp()))
@@ -81,7 +81,7 @@ impl MarketData for SampleProvider {
     /// A synthetic book around the last price; sizes vary with the clock so it moves.
     async fn order_book(&self, symbol: &str, depth: usize) -> Result<OrderBook> {
         if is_perp(symbol) {
-            return Err(perp_needs_server(symbol));
+            return Err(perp_unsupported(symbol));
         }
         let last = self.bars(symbol, Timeframe::M1).last().map(|b| b.close).unwrap_or(100.0);
         Ok(simulated_book(symbol, last, depth, chrono::Utc::now().timestamp_millis() as u64 / 500))

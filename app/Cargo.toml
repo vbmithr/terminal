@@ -70,7 +70,6 @@ web-sys = { version = "0.3", features = [
     "Response",
     "Storage",
     "Url",
-    "UrlSearchParams",
     "Window",
     "console",
 ] }

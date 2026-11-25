@@ -157,7 +157,7 @@ impl BrokerState {
 }
 
 /// The terminal's own price for a position, from the network the position is on: testnet
-/// mids for Hyperliquid testnet rows, the Terminal server's (mainnet) quotes for everything
+/// mids for Hyperliquid testnet rows, the market data provider's quotes for everything
 /// else. Both use the same market keys (`xyz:AAPL`), so a row never falls back to the other
 /// map. Options are never repriced from their underlying.
 pub fn live_price(
@@ -854,7 +854,7 @@ mod tests {
             assert_eq!(live_price(&quotes, &mids, &testnet).is_some(), mids.contains_key("xyz:AAPL"));
             mids.insert("xyz:AAPL".to_string(), test);
             assert_eq!(live_price(&quotes, &mids, &testnet), Some(test), "the testnet row reads the testnet mid");
-            assert_eq!(live_price(&quotes, &mids, &mainnet), Some(main), "the mainnet row reads the gateway quote");
+            assert_eq!(live_price(&quotes, &mids, &mainnet), Some(main), "the mainnet row reads the market data quote");
         }
         // With only the other network's price, neither row borrows it.
         assert_eq!(live_price(&quotes, &Default::default(), &testnet), None);

@@ -93,7 +93,7 @@ pub struct ChartState {
     paging: bool,
     exhausted: bool,
     error: Option<String>,
-    /// Why the bars shown, from the disk cache, couldn't be refreshed.
+    /// Why the displayed bars could not be refreshed.
     stale: Option<String>,
     built: Vec<BuiltIndicator>,
     compare_line: Option<LineRef>,
@@ -460,7 +460,7 @@ impl ChartState {
             _ => format!(
                 "{} {}bars{}{}{}",
                 self.bars.len(),
-                if self.stale.is_some() { "cached " } else { "" },
+                if self.stale.is_some() { "stale " } else { "" },
                 self.stale.as_deref().map(|e| format!(" · {e}")).unwrap_or_default(),
                 if self.log { "  LOG" } else { "" },
                 if self.magnet { "  MAGNET" } else { "" }
@@ -476,7 +476,7 @@ impl ChartState {
             if self.bars.is_empty() {
                 self.error = Some(error);
             } else if !paging {
-                // The refresh after painting from the disk cache failed.
+                // Keep the displayed bars and mark them stale.
                 self.stale = Some(error);
             }
         }
@@ -1486,20 +1486,19 @@ fn end_of_history(was: bool, exhausted: bool, prepended: usize, full: bool) -> b
 mod tests {
     use super::*;
 
-    /// Bars from the disk cache whose refresh failed say so, so a perp whose server is down
-    /// never passes for live. A failed page of older bars leaves the shown ones as they are.
+    /// A failed refresh marks retained bars stale. A failed page leaves them as they were.
     #[test]
-    fn cached_bars_that_could_not_refresh_say_why() {
-        let down = "the Terminal server is not reachable";
+    fn retained_bars_that_could_not_refresh_say_why() {
+        let down = "the history source is not reachable";
         let mut c = ChartState::new(1, "xyz:AAPL", Timeframe::M15);
         c.on_history_error(c.generation, down.into());
         assert_eq!(c.status_text(), format!("ERR {down}"), "with nothing to show, the error is the message");
         c.error = None;
         c.bars = Arc::new((0..3).map(|i| Bar::new(i * 900, 1.0, 1.0, 1.0, 1.0, 1.0)).collect());
         c.on_history_error(c.generation, down.into());
-        assert_eq!(c.status_text(), format!("3 cached bars · {down}"));
+        assert_eq!(c.status_text(), format!("3 stale bars · {down}"));
         c.on_history_error(c.generation + 1, "another load".into());
-        assert_eq!(c.status_text(), format!("3 cached bars · {down}"), "other generations are ignored");
+        assert_eq!(c.status_text(), format!("3 stale bars · {down}"), "other generations are ignored");
         let mut p = ChartState::new(2, "xyz:AAPL", Timeframe::M15);
         p.bars = c.bars.clone();
         p.paging = true;

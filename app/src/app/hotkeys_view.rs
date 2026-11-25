@@ -244,7 +244,7 @@ impl TerminalApp {
                     (&["CL1 CMDTY", "GC1 CMDTY"], "Futures and commodities"),
                     (
                         &["xyz:AAPL", "AAPL PERP", "PERP"],
-                        "Hyperliquid HIP-3 perps (needs the Terminal server); PERP or ⇧P switches",
+                        "Hyperliquid HIP-3 perps (requires a configured history source); PERP or ⇧P switches",
                     ),
                     (&["SECF gold"], "Search securities"),
                 ],

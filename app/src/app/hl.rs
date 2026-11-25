@@ -16,7 +16,7 @@
 //!    off until it is enabled again.
 //!
 //! Testnet rows are priced only from testnet mids ([`HlState::mids`]), never from the
-//! Terminal server's mainnet quotes, though both use the same market keys (`xyz:AAPL`).
+//! market data provider's quotes, though both use the same market keys (`xyz:AAPL`).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -165,7 +165,7 @@ pub struct HlState {
     pub stream_status: String,
     pub connected: bool,
     /// Testnet mids by terminal market key (`xyz:AAPL`, `BTCUSD Curncy`). Never mixed with
-    /// the Terminal server's mainnet quotes.
+    /// the market data provider's quotes.
     pub mids: HashMap<String, f64>,
     /// The ticket's market: `(mid, account data, when)` by coin, read over REST.
     pub market: HashMap<String, (Option<f64>, Option<AssetData>, Instant)>,

@@ -1,5 +1,8 @@
 # Terminal data server: design
 
+> Historical design. The Terminal WebSocket gateway and its protocol crate were removed from
+> this branch. The local chart history API uses [Rayforce IPC](../../services/rayforce/README.md).
+
 Status: **draft for review**. The first server code runs on an interim public feed (see [Interim: public feed](#interim-public-feed)).
 Author: Grok Bot, for Micky. Research date: 2026-10-29. Times are UTC unless marked.
 

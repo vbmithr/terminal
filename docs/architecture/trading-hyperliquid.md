@@ -1,5 +1,8 @@
 # Trading on Hyperliquid: design
 
+> Historical design. The Terminal WebSocket gateway and its protocol crate were removed from
+> this branch. The local chart history API uses [Rayforce IPC](../../services/rayforce/README.md).
+
 Status: **v1 built for testnet** (decisions in §15, as built in §16). Built-in Turnkey wallets replace the external-wallet and pasted-key flows (decided 2026-11-04, §4.5). Mainnet is not reachable from this build; it waits on §12.
 Author: Grok Bot, for Micky; v1 by Claude. Research date: 2026-11-02 (read-only calls about 23:30 UTC). Times are UTC unless marked.
 

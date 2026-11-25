@@ -12,21 +12,15 @@
 //! The router is wrapped in [`Fallback`], which serves sample data if a source is
 //! unreachable, so the terminal always has something to draw.
 //!
-//! `TR_SERVER_URL` (`ws://` or `wss://`) opts in to the Terminal data server
-//! ([`remote::RemoteMarkets`]): crypto markets then come from Hyperliquid perps through the
-//! server, and everything else, or anything the server can't serve, from the sources above.
-//!
 //! The browser build (`wasm32`) can only reach sources that allow cross-origin requests:
 //! [`for_browser`] serves live crypto through [`web::WebMarkets`] and sample data for the
-//! rest. When the page was built with a Terminal server URL
-//! ([`web::server_url`]), crypto comes through the server first, as on the desktop.
+//! rest.
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod alpaca;
 pub mod crypto;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod markets;
-pub mod remote;
 pub mod rss;
 pub mod rt;
 pub mod sample;
@@ -152,17 +146,6 @@ impl OrderBook {
     }
 }
 
-/// One trade on a venue's tape.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct TradePrint {
-    /// The venue's trade time (Unix milliseconds).
-    pub ts_ms: i64,
-    pub px: f64,
-    pub sz: f64,
-    /// The buyer was the aggressor.
-    pub buy: bool,
-}
-
 /// One listed option.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OptionContract {
@@ -282,17 +265,6 @@ pub trait MarketData: Send + Sync {
         anyhow::bail!("no public order book for {symbol}")
     }
 
-    /// The latest `n` trades, oldest first, where a public tape exists.
-    async fn trades(&self, symbol: &str, _n: usize) -> Result<Vec<TradePrint>> {
-        anyhow::bail!("no public trades for {symbol}")
-    }
-
-    /// The HIP-3 perps (`xyz:AAPL`) the Terminal server lists as live right now. An error
-    /// when there is no server or it can't be reached.
-    async fn perp_markets(&self) -> Result<Vec<String>> {
-        anyhow::bail!("no Terminal server")
-    }
-
     /// The US Treasury curve. The default assembles it from each tenor's daily history.
     async fn yield_curves(&self) -> Result<YieldCurves> {
         let tenors = catalog::treasury_curve();
@@ -410,15 +382,6 @@ impl<P: MarketData> MarketData for Fallback<P> {
         }
     }
 
-    /// Real trades only: nothing simulates a tape.
-    async fn trades(&self, symbol: &str, n: usize) -> Result<Vec<TradePrint>> {
-        self.primary.trades(symbol, n).await
-    }
-
-    async fn perp_markets(&self) -> Result<Vec<String>> {
-        self.primary.perp_markets().await
-    }
-
     async fn yield_curves(&self) -> Result<YieldCurves> {
         match self.primary.yield_curves().await {
             Ok(c) => Ok(c),
@@ -440,10 +403,9 @@ pub fn is_perp(symbol: &str) -> bool {
     tr_core::perps::is_perp(symbol)
 }
 
-/// What a source other than the Terminal server says about a HIP-3 perp. Only the server
-/// carries them, and nothing stands in for them, not even sample data.
-pub fn perp_needs_server(symbol: &str) -> anyhow::Error {
-    anyhow::anyhow!("{symbol} is a HIP-3 perp, which only the Terminal server provides")
+/// Error for listings the built-in sources do not supply.
+pub fn perp_unsupported(symbol: &str) -> anyhow::Error {
+    anyhow::anyhow!("{symbol} is a HIP-3 perp with no configured market data source")
 }
 
 /// Build the provider described in the crate docs from environment variables.
@@ -466,29 +428,14 @@ pub fn from_env() -> Provider {
         Ok(m) => Fallback::new(m),
         Err(_) => return Arc::new(sample::SampleProvider::default().with_live_ticks()),
     };
-    match var("TR_SERVER_URL") {
-        Some(url) => {
-            // The URL itself stays out of the logs.
-            tracing::info!("TR_SERVER_URL is set: crypto markets come through the Terminal server");
-            Arc::new(remote::RemoteMarkets::new(url.trim(), markets))
-        }
-        None => Arc::new(markets),
-    }
+    Arc::new(markets)
 }
 
-/// The browser build's provider: sample data only when `offline`, otherwise live crypto
-/// with sample data for everything else. With a Terminal `server` URL, crypto comes through
-/// that server, and from Binance and Coinbase whenever the server can't serve it.
-pub fn for_browser(offline: bool, server: Option<&str>) -> Provider {
+/// Use live crypto in the browser and sample data for other supported markets.
+pub fn for_browser(offline: bool) -> Provider {
     if !offline {
         match web::WebMarkets::new() {
-            Ok(m) => {
-                let m = Fallback::new(m);
-                return match server {
-                    Some(url) => Arc::new(remote::RemoteMarkets::new(url, m)),
-                    None => Arc::new(m),
-                };
-            }
+            Ok(markets) => return Arc::new(Fallback::new(markets)),
             Err(e) => tracing::warn!("crypto sources unavailable, using sample data: {e:#}"),
         }
     }
@@ -565,7 +512,7 @@ mod tests {
         assert_eq!(p.name(), "broken");
     }
 
-    /// A HIP-3 perp has no source but the Terminal server, so nothing stands in for it: no
+    /// A HIP-3 perp without a configured provider has no sample substitute: no
     /// sample bars, quotes or books when a source fails, and none in offline sample mode.
     #[tokio::test]
     async fn perps_never_get_stand_in_data() {
@@ -577,7 +524,7 @@ mod tests {
         assert_eq!(q.iter().map(|q| q.symbol.as_str()).collect::<Vec<_>>(), ["AAPL US Equity"]);
         let s = sample::SampleProvider::default().with_live_ticks();
         let e = s.history("xyz:AAPL", Timeframe::D1, None, 10).await.unwrap_err();
-        assert!(format!("{e:#}").contains("Terminal server"), "{e:#}");
+        assert!(format!("{e:#}").contains("no configured market data source"), "{e:#}");
         assert!(s.order_book("xyz:AAPL", 10).await.is_err() && s.live("xyz:AAPL", Timeframe::M1).is_none());
         let q = s.quotes(&["xyz:AAPL".into(), "AAPL US Equity".into()]).await.unwrap();
         assert_eq!(q.iter().map(|q| q.symbol.as_str()).collect::<Vec<_>>(), ["AAPL US Equity"]);

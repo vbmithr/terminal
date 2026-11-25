@@ -8,7 +8,7 @@
 //! | FX/Index/Comdty | Yahoo (`EURUSD=X`, `^GSPC`, `CL=F`) | Yahoo spark | — |
 //! | HIP-3 perps (`xyz:AAPL`) | — | — | — |
 //!
-//! HIP-3 perps come only from the Terminal server ([`crate::remote::RemoteMarkets`]).
+//! HIP-3 perps have no built-in provider.
 
 use anyhow::{Result, anyhow, bail};
 use async_trait::async_trait;
@@ -19,7 +19,7 @@ use crate::crypto::CryptoProvider;
 use crate::treasury::TreasuryProvider;
 use crate::yahoo::{YahooProvider, yahoo_symbol};
 use crate::{
-    LiveFeed, MarketData, NewsItem, OptionChain, OrderBook, Quote, SearchHit, YieldCurves, perp_needs_server, security,
+    LiveFeed, MarketData, NewsItem, OptionChain, OrderBook, Quote, SearchHit, YieldCurves, perp_unsupported, security,
 };
 
 pub struct Markets {
@@ -52,7 +52,7 @@ impl MarketData for Markets {
     async fn history(&self, symbol: &str, tf: Timeframe, end: Option<i64>, limit: usize) -> Result<Vec<Bar>> {
         let sec = security(symbol);
         match sec.class {
-            AssetClass::Perp => Err(perp_needs_server(symbol)),
+            AssetClass::Perp => Err(perp_unsupported(symbol)),
             AssetClass::Crypto => self.crypto.history(&sec, tf, end, limit).await,
             AssetClass::Govt if tf.is_intraday() => match catalog::by_security(&sec).and_then(|l| l.yahoo) {
                 Some(y) => self.yahoo.history(y, tf, end, limit).await,

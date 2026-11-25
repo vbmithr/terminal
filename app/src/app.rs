@@ -171,34 +171,17 @@ pub struct BookPane {
     pub pending: bool,
     /// Numbers the pane's asks; only the answer to the latest one clears `pending`.
     pub asked: u64,
-    /// The latest trades, oldest first, when the book comes from the Terminal server.
-    pub trades: Vec<tr_data::TradePrint>,
 }
 
 impl BookPane {
     pub fn new(symbol: &str, depth: usize, group: f64) -> Self {
-        Self {
-            symbol: symbol.into(),
-            depth,
-            group,
-            book: None,
-            error: None,
-            fetched: None,
-            pending: false,
-            asked: 0,
-            trades: Vec::new(),
-        }
+        Self { symbol: symbol.into(), depth, group, book: None, error: None, fetched: None, pending: false, asked: 0 }
     }
 
     /// Time to ask for the book again: [`BOOK_POLL`] since the last ask, once it was answered (or
     /// went unanswered for 10 s).
     fn due(&self) -> bool {
         self.fetched.is_none_or(|t| t.elapsed() > BOOK_POLL && (!self.pending || t.elapsed() > Duration::from_secs(10)))
-    }
-
-    /// Whether the book came through the Terminal server, which also has the market's trades.
-    pub fn served_by_server(&self) -> bool {
-        self.book.as_ref().is_some_and(|b| b.source.ends_with("Terminal server"))
     }
 }
 
@@ -480,10 +463,6 @@ pub struct TerminalApp {
     wei_updated: Option<String>,
     /// Latest network search results and the query they answer.
     net_hits: (String, Vec<SearchHit>),
-    /// HIP-3 perps the Terminal server lists as live (`None` until it has answered once), and
-    /// when they were last asked for.
-    live_perps: Option<Vec<String>>,
-    last_perps: Option<(Instant, bool)>,
     /// Query typed in the command line awaiting a debounced network search.
     search_pending: Option<(String, Instant)>,
     suggestion: Option<usize>,
@@ -647,8 +626,6 @@ impl TerminalApp {
             last_curve: None,
             wei_updated: None,
             net_hits: (String::new(), Vec::new()),
-            live_perps: None,
-            last_perps: None,
             search_pending: None,
             suggestion: None,
             cmd: String::new(),
@@ -1096,15 +1073,6 @@ impl TerminalApp {
                         }
                     }
                 }
-                Response::Trades { pane, symbol, trades } => {
-                    if let Some(p) = self.panes.iter_mut().find(|p| p.id == pane)
-                        && let PaneKind::OrderBook(b) = &mut p.kind
-                        && b.symbol == symbol
-                    {
-                        // A failed fetch clears the list rather than leave old trades up.
-                        b.trades = trades.unwrap_or_default();
-                    }
-                }
                 Response::Portfolio(result) => {
                     let result = self.keep_simulated_trades(result);
                     self.on_portfolio(result)
@@ -1124,17 +1092,6 @@ impl TerminalApp {
                 Response::Status(s) => self.status = s,
                 Response::Curves(c) => self.curves = Some(c),
                 Response::SearchHits { query, hits } => self.net_hits = (query, hits),
-                Response::PerpMarkets(result) => {
-                    let ok = result.is_ok();
-                    match result {
-                        Ok(perps) => self.live_perps = Some(perps),
-                        // Keep what the server said last; links to perps it listed stay usable.
-                        Err(e) => tracing::debug!("live perps: {e}"),
-                    }
-                    if let Some((_, answered)) = &mut self.last_perps {
-                        *answered = ok;
-                    }
-                }
                 Response::Trade(r) => self.on_trade(*r),
                 Response::Hl(r) => self.on_hl(*r),
                 Response::CongressRefreshed(summary) => {
@@ -1412,20 +1369,13 @@ impl TerminalApp {
             self.worker.send(Request::Quotes(markets_view::overview_keys()));
             self.last_wei = Some(Instant::now());
         }
-        // Which perps are live: every 5 minutes, or every minute while the server isn't answering.
-        let every = |ok: bool| Duration::from_secs(if ok { 300 } else { 60 });
-        if self.last_perps.is_none_or(|(t, ok)| t.elapsed() > every(ok)) {
-            self.worker.send(Request::PerpMarkets);
-            self.last_perps = Some((Instant::now(), self.last_perps.is_none_or(|(_, ok)| ok)));
-        }
         if shown(&|k| matches!(k, PaneKind::Curve))
             && self.last_curve.is_none_or(|t| t.elapsed() > Duration::from_secs(600))
         {
             self.worker.send(Request::YieldCurves);
             self.last_curve = Some(Instant::now());
         }
-        // News every 5 minutes and order books about twice a second, while visible. The Terminal
-        // server's books change about every 0.5 s; 400 ms puts a poll on every 500 ms repaint tick.
+        // News every 5 minutes and order books about twice a second, while visible.
         for &i in &visible {
             let p = &mut self.panes[i];
             match &mut p.kind {
@@ -1451,9 +1401,6 @@ impl TerminalApp {
                         depth: b.depth,
                         ask: b.asked,
                     });
-                    if b.served_by_server() {
-                        self.worker.send(Request::Trades { pane: p.id, symbol: b.symbol.clone() });
-                    }
                 }
                 _ => {}
             }
@@ -1690,7 +1637,7 @@ mod tests {
         assert!(pane(ago(11_000), true).due(), "a lost answer doesn't stop the pane");
     }
 
-    /// When the server can't quote a perp, the watchlist drops its old price instead of showing
+    /// When a provider can't quote a perp, the watchlist drops its old price instead of showing
     /// it as current. Listed instruments keep theirs, as before.
     #[test]
     fn perps_left_out_of_an_answer_lose_their_old_quote() {
@@ -1702,7 +1649,7 @@ mod tests {
         let asked: Vec<String> = ["xyz:AAPL", "xyz:GOLD", "AAPL US Equity"].map(String::from).to_vec();
         let got = merge_quotes(&mut shown, &asked, vec![q("xyz:GOLD", 3960.0)]);
         assert_eq!(got, ["xyz:GOLD"]);
-        assert!(!shown.contains_key("xyz:AAPL"), "the perp the server didn't quote");
+        assert!(!shown.contains_key("xyz:AAPL"), "the perp the provider didn't quote");
         assert_eq!(shown["xyz:GOLD"].last, 3960.0);
         assert_eq!(shown["AAPL US Equity"].last, 336.5, "a listed instrument keeps its last quote");
         merge_quotes(&mut shown, &["xyz:SP500".into()], vec![]);

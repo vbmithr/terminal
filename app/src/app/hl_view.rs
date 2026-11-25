@@ -129,7 +129,7 @@ impl TerminalApp {
             match ctx.mid {
                 Some(m) => {
                     ui.label(RichText::new(price(m)).font(mono(12.5)).color(text()))
-                        .on_hover_text("Hyperliquid testnet mid (not the Terminal server's mainnet quote)");
+                        .on_hover_text("Hyperliquid testnet mid");
                 }
                 None if coin.is_ok() => {
                     ui.label(RichText::new("testnet mid…").font(ui_font(11.5)).color(muted()));
