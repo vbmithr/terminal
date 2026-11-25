@@ -21,14 +21,7 @@ const VISIBLE_ROWS: usize = 10;
 /// Function codes offered by the palette: code, description (empty uses the command
 /// line's own hint), extra search words, and the action whose shortcut is shown.
 const COMMANDS: &[(&str, &str, &str, Option<Action>)] = &[
-    ("PORT", "", "portfolio prtu brokerage holdings value", Some(Action::Portfolio)),
-    ("ACCT", "", "accounts balances brokerage", None),
-    ("POS", "", "positions holdings brokerage", Some(Action::Positions)),
-    ("ORD", "", "orders blotter brokerage", Some(Action::Orders)),
-    ("ACTV", "", "activity transactions dividends brokerage", None),
     ("TRADE", "", "order ticket buy sell emsx", None),
-    ("PORT REFRESH", "", "brokerage sync reload", None),
-    ("PORT CONNECT", "", "brokerage link snaptrade", None),
     ("OMON", "", "options chain calls puts greeks", Some(Action::NewOptions)),
     ("CONG", "Congressional trades feed", "congress disclosures", Some(Action::Congress)),
     ("POL", "Politicians", "congress members profile", Some(Action::Politicians)),
@@ -110,8 +103,6 @@ fn settings_blurb(tab: SettingsTab) -> &'static str {
         SettingsTab::Hotkeys => "Rebind keyboard shortcuts",
         SettingsTab::Panels => "Defaults for new charts and order books",
         SettingsTab::Layouts => "Saved layouts and presets",
-        SettingsTab::Brokerage => "SnapTrade keys and connected brokerages",
-        SettingsTab::Trading => "Enable trading, order limits and confirmations",
     }
 }
 
@@ -130,48 +121,6 @@ pub(super) fn static_items() -> Vec<Item> {
             v.push(it.keywords("panel pane add open").hotkey(a));
         }
     }
-    v.push(
-        Item::new(Kind::Panel, "New Portfolio pane", "NEW PORT", Target::Run("NEW PORT".into()))
-            .keywords("panel pane brokerage"),
-    );
-    v.push(
-        Item::new(
-            Kind::Action,
-            "Open Brokerage settings",
-            "BROKER · SnapTrade keys and connections",
-            Target::Run("BROKER".into()),
-        )
-        .keywords("snaptrade keys connect broker"),
-    );
-    for (a, words) in
-        [(Action::Buy, "trade order ticket purchase long"), (Action::Sell, "trade order ticket close exit")]
-    {
-        v.push(
-            Item::new(Kind::Action, a.label(), "Trading · order ticket", Target::Hotkey(a)).keywords(words).hotkey(a),
-        );
-    }
-    v.push(
-        Item::new(
-            Kind::Action,
-            "Switch to the demo account",
-            "DEMO · paper trading, virtual cash",
-            Target::Run("DEMO".into()),
-        )
-        .keywords("paper practice simulated trading account mode"),
-    );
-    v.push(
-        Item::new(
-            Kind::Action,
-            "Switch to live accounts",
-            "MODE LIVE · real brokerage accounts (asks first)",
-            Target::Run("MODE LIVE".into()),
-        )
-        .keywords("real money brokerage snaptrade trading account mode"),
-    );
-    v.push(
-        Item::new(Kind::Action, "Reset the demo account", "Settings › Trading", Target::Settings("Trading".into()))
-            .keywords("paper demo restart cash"),
-    );
     for &(a, words) in ACTIONS {
         v.push(Item::new(Kind::Action, a.label(), a.category(), Target::Hotkey(a)).keywords(words).hotkey(a));
     }
@@ -304,46 +253,7 @@ impl TerminalApp {
                     let sub = format!("{} · toggle on the chart", spec.name());
                     v.push(Item::new(Kind::Indicator, spec.label(), sub, Target::Run(q.into())));
                 }
-                Some(command::Command::Symbol(key)) => {
-                    v.push(ticker_item(&key));
-                    let sec = tr_data::security(&key);
-                    if matches!(sec.class, tr_core::AssetClass::Equity | tr_core::AssetClass::Etf) {
-                        let t = &sec.ticker;
-                        let mode = if self.demo_mode() { "demo" } else { "LIVE" };
-                        v.push(
-                            Item::new(
-                                Kind::Command,
-                                format!("Buy {t}"),
-                                format!("Order ticket · {mode}"),
-                                Target::Run(format!("BUY {key}")),
-                            )
-                            .keywords("trade order"),
-                        );
-                        v.push(
-                            Item::new(
-                                Kind::Command,
-                                format!("Sell {t}"),
-                                format!("Order ticket · {mode}"),
-                                Target::Run(format!("SELL {key}")),
-                            )
-                            .keywords("trade order"),
-                        );
-                        let held = self.shown_portfolio().is_some_and(|pf| {
-                            pf.positions.iter().any(|p| p.units > 0.0 && p.symbol.eq_ignore_ascii_case(t))
-                        });
-                        if held {
-                            v.push(
-                                Item::new(
-                                    Kind::Command,
-                                    format!("Sell all {t}"),
-                                    format!("Close the whole position · {mode}"),
-                                    Target::Run(format!("SELL ALL {key}")),
-                                )
-                                .keywords("close exit position"),
-                            );
-                        }
-                    }
-                }
+                Some(command::Command::Symbol(key)) => v.push(ticker_item(&key)),
                 // Kept as typed: arguments such as paths and titles are case-sensitive.
                 Some(_) if !offered(&v) => {
                     v.push(Item::new(Kind::Command, q, command::hint(q), Target::Run(q.into())));
@@ -634,13 +544,11 @@ mod tests {
     fn catalogue_covers_commands_panels_actions_and_settings() {
         let items = static_items();
         let has = |kind: Kind, title: &str| items.iter().any(|i| i.kind == kind && i.title == title);
-        for code in ["PORT", "POS", "ORD", "OMON", "THEME NEXT", "CONG", "WEI", "GC", "HELP"] {
+        for code in ["OMON", "THEME NEXT", "CONG", "WEI", "GC", "HELP"] {
             assert!(has(Kind::Command, code), "{code}");
         }
         assert!(has(Kind::Panel, "New Options chain pane"));
         assert!(has(Kind::Action, "Move sidebar to the other side"));
-        assert!(has(Kind::Action, "Open Brokerage settings"));
-        assert!(has(Kind::Action, "Buy the current security") && has(Kind::Action, "Switch to live accounts"));
         assert!(has(Kind::Layout, "Grid preset 4"));
         for tab in SettingsTab::ALL {
             assert!(has(Kind::Settings, &format!("Settings › {}", tab.label())));
@@ -649,10 +557,6 @@ mod tests {
             items.iter().all(|i| i.target != Target::Hotkey(Action::CommandPalette)),
             "the palette does not list itself"
         );
-        // Function codes and their shortcuts.
-        let pos = items.iter().find(|i| i.title == "POS").unwrap();
-        assert_eq!(pos.hotkey, Some(Action::Positions));
-        assert!(pos.subtitle.contains("positions"), "{}", pos.subtitle);
     }
 
     #[test]
@@ -660,13 +564,10 @@ mod tests {
         let items = static_items();
         let top = |q: &str| rank(&items, &[], q).first().map(|i| i.title.clone()).unwrap_or_default();
         assert_eq!(top("omon"), "OMON");
-        assert_eq!(top("port"), "PORT");
         assert_eq!(top("swap sidebar"), "Move sidebar to the other side");
         assert_eq!(top("hotkeys"), "Settings › Hotkeys");
         assert_eq!(top("theme"), "THEME NEXT");
         let best2 = |q: &str| rank(&items, &[], q).into_iter().take(2).map(|i| i.title).collect::<Vec<_>>();
-        let b = best2("brokerage settings");
-        assert!(b.contains(&"Open Brokerage settings".to_string()) && b.contains(&"Settings › Brokerage".to_string()));
         let b = best2("yield curve");
         assert!(b.contains(&"GC".to_string()), "{b:?}");
     }

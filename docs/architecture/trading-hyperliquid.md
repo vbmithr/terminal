@@ -1,5 +1,7 @@
 # Trading on Hyperliquid: design
 
+> Terminal no longer includes local order entry, brokerage accounts, or wallet integration.
+>
 > Historical design. The Terminal WebSocket gateway and its protocol crate were removed from
 > this branch. The local chart history API uses [Rayforce IPC](../../services/rayforce/README.md).
 

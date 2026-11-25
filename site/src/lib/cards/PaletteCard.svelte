@@ -13,7 +13,6 @@
 		{ code: 'WEI', title: 'World markets' },
 		{ code: 'CONG', title: 'Congress trades' },
 		{ code: 'GC', title: 'Treasury yield curve' },
-		{ code: 'F7', title: 'Portfolio' }
 	];
 
 	const clock = loop(7200, 2000);

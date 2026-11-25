@@ -106,19 +106,9 @@ pub enum PaneSettings {
         #[serde(default = "yes")]
         greeks: bool,
     },
-    /// Brokerage portfolio view (credentials are never stored in layouts).
-    Portfolio {
-        #[serde(default)]
-        view: crate::command::PortView,
-        #[serde(default)]
-        account: Option<String>,
-        #[serde(default)]
-        symbol: Option<String>,
-        #[serde(default)]
-        sort: crate::app::PosSort,
-        #[serde(default)]
-        open_only: bool,
-    },
+    /// Replaced with a watchlist when loading workspaces from older builds.
+    #[serde(rename = "Portfolio", skip_serializing)]
+    RetiredPortfolio(toml::Table),
 }
 
 fn yes() -> bool {
@@ -194,6 +184,12 @@ impl LayoutDoc {
     /// Make a loaded document self-consistent: unique pane ids, a dock that references
     /// only known docked panes, every docked pane placed, and at least one pane.
     pub fn repair(&mut self) {
+        for pane in &mut self.panes {
+            if matches!(pane.settings, PaneSettings::RetiredPortfolio(_)) {
+                pane.settings = PaneSettings::Watchlist;
+            }
+        }
+
         let mut seen = HashSet::new();
         self.panes.retain(|p| seen.insert(p.id));
         let docked: HashSet<PaneId> = self.panes.iter().filter(|p| p.window.is_none()).map(|p| p.id).collect();
@@ -511,6 +507,29 @@ window = { x = 0.0, y = 0.0, w = 300.0, h = 200.0 }
         assert_eq!(LayoutDoc::from_toml(empty.as_bytes()).unwrap().dock.panes(), vec![1]);
         assert!(LayoutDoc::from_toml(format!("version = 99\n{empty}").as_bytes()).is_err());
         assert!(LayoutDoc::from_toml(br#"{"name":"JSON"}"#).is_err());
+    }
+
+    #[test]
+    fn retired_portfolio_keeps_its_pane_and_dock_position() {
+        let doc = LayoutDoc::from_toml(
+            br#"
+name = "Old workspace"
+[dock]
+type = "tabs"
+panes = [1, 2]
+[[panes]]
+id = 1
+settings.Portfolio = { view = "Positions", symbol = "AAPL US Equity", open_only = true }
+[[panes]]
+id = 2
+settings = "Wei"
+"#,
+        )
+        .unwrap();
+        assert_eq!(doc.dock.panes(), vec![1, 2]);
+        assert_eq!(doc.panes[0].settings, PaneSettings::Watchlist);
+        assert_eq!(doc.panes[1].settings, PaneSettings::Wei);
+        assert!(!doc.to_toml().unwrap().contains("Portfolio"));
     }
 
     #[test]

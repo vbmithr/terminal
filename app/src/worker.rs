@@ -36,25 +36,6 @@ pub const CONGRESS_REFRESH_MIN: u64 = 30;
 const RELOAD_AFTER_FEED_ENDS: Duration = Duration::from_secs(5);
 
 pub enum Request {
-    /// Load the brokerage portfolio through SnapTrade (`None` = the simulated sample).
-    Portfolio(Option<tr_broker::Credentials>),
-    /// Register a SnapTrade user under the partner keys.
-    BrokerRegister {
-        creds: tr_broker::Credentials,
-        user_id: String,
-    },
-    /// Generate a read-only Connection Portal link (optionally to reconnect a connection).
-    BrokerPortal {
-        creds: tr_broker::Credentials,
-        dark: bool,
-        reconnect: Option<String>,
-    },
-    /// Remove a brokerage connection at the user's explicit request.
-    BrokerDisconnect {
-        creds: tr_broker::Credentials,
-        id: String,
-    },
-    /// Option chain for one expiration (`None` = nearest).
     Options {
         pane: PaneId,
         symbol: String,
@@ -132,71 +113,6 @@ pub enum Request {
     Forget(PaneId),
     YieldCurves,
     Search(String),
-    /// Order entry (see `app::trading`); only sent once trading is enabled.
-    Trade(TradeRequest),
-    /// Hyperliquid testnet: the user stream, reads, the agent key and signed actions.
-    Hl(crate::hl_worker::HlRequest),
-    /// The built-in wallet (Turnkey sign-in and approvals).
-    Wallet(crate::wallet_worker::WalletRequest),
-}
-
-/// A trading call through SnapTrade. Previews never place anything; placing takes a preview
-/// the user confirmed.
-pub enum TradeRequest {
-    Preview {
-        creds: tr_broker::Credentials,
-        req: tr_broker::trading::OrderRequest,
-        ticket: u64,
-    },
-    Place {
-        creds: tr_broker::Credentials,
-        preview: Box<tr_broker::trading::OrderPreview>,
-        ticket: u64,
-    },
-    Cancel {
-        creds: tr_broker::Credentials,
-        account: String,
-        order: String,
-    },
-    /// Connection Portal link requesting trading access.
-    Portal {
-        creds: tr_broker::Credentials,
-        dark: bool,
-    },
-    /// Which brokerage connections can trade (brokerage support and connection access): one
-    /// `/authorizations` request, however many accounts there are.
-    Capabilities {
-        creds: tr_broker::Credentials,
-    },
-}
-
-pub enum TradeResponse {
-    Preview {
-        ticket: u64,
-        result: Result<Box<tr_broker::trading::OrderPreview>, String>,
-    },
-    Placed {
-        ticket: u64,
-        preview: Box<tr_broker::trading::OrderPreview>,
-        result: Result<Option<Box<tr_broker::Order>>, tr_broker::trading::PlaceError>,
-    },
-    Cancelled {
-        account: String,
-        order: String,
-        result: Result<(), String>,
-    },
-    Portal(Result<String, String>),
-    /// Capabilities by connection (SnapTrade authorization) id.
-    Capabilities(Result<std::collections::HashMap<String, tr_broker::trading::Capability>, CapsError>),
-}
-
-/// Why trading access could not be read. A rate limit is reported apart from real errors so
-/// the app can back off quietly instead of showing an error.
-#[derive(Debug, Clone, PartialEq)]
-pub struct CapsError {
-    pub message: String,
-    pub throttled: bool,
-    pub retry_after: Option<Duration>,
 }
 
 pub struct BuiltIndicator {
@@ -213,12 +129,6 @@ pub struct Profile {
 }
 
 pub enum Response {
-    Portfolio(Result<Box<tr_broker::Portfolio>, String>),
-    /// `(userId, userSecret)` for a newly registered SnapTrade user.
-    BrokerRegistered(Result<(String, String), String>),
-    BrokerPortal(Result<String, String>),
-    /// The connection id removed, or why not.
-    BrokerDisconnected(Result<String, String>),
     Options {
         pane: PaneId,
         symbol: String,
@@ -302,8 +212,6 @@ pub enum Response {
         query: String,
         hits: Vec<SearchHit>,
     },
-    Trade(Box<TradeResponse>),
-    Hl(Box<crate::hl_worker::HlResponse>),
 }
 
 pub struct Worker {
@@ -763,37 +671,6 @@ async fn handle(s: &Arc<Shared>, req: Request) {
             Ok(c) => s.send(Response::Curves(Box::new(c))),
             Err(e) => s.send(Response::Status(format!("yield curve: {e:#}"))),
         },
-        Request::Portfolio(creds) => {
-            let result = match creds {
-                None => Ok(tr_broker::sample::portfolio()),
-                Some(c) => match tr_broker::SnapTrade::new(c) {
-                    Ok(client) => client.portfolio().await,
-                    Err(e) => Err(e),
-                },
-            };
-            s.send(Response::Portfolio(result.map(Box::new).map_err(|e| format!("{e:#}"))));
-        }
-        Request::BrokerRegister { creds, user_id } => {
-            let result = match tr_broker::SnapTrade::new(creds) {
-                Ok(client) => client.register_user(&user_id).await,
-                Err(e) => Err(e),
-            };
-            s.send(Response::BrokerRegistered(result.map_err(|e| format!("{e:#}"))));
-        }
-        Request::BrokerPortal { creds, dark, reconnect } => {
-            let result = match tr_broker::SnapTrade::new(creds) {
-                Ok(client) => client.connection_portal_url(dark, reconnect.as_deref()).await,
-                Err(e) => Err(e),
-            };
-            s.send(Response::BrokerPortal(result.map_err(|e| format!("{e:#}"))));
-        }
-        Request::BrokerDisconnect { creds, id } => {
-            let result = match tr_broker::SnapTrade::new(creds) {
-                Ok(client) => client.delete_connection(&id).await,
-                Err(e) => Err(e),
-            };
-            s.send(Response::BrokerDisconnected(result.map(|()| id).map_err(|e| format!("{e:#}"))));
-        }
         Request::Options { pane, symbol, expiration } => {
             let chain = s.provider.options(&symbol, expiration).await.map(Box::new).map_err(|e| format!("{e:#}"));
             s.send(Response::Options { pane, symbol, chain });
@@ -810,54 +687,6 @@ async fn handle(s: &Arc<Shared>, req: Request) {
             let hits = s.provider.search(&query).await.unwrap_or_default();
             s.send(Response::SearchHits { query, hits });
         }
-        Request::Trade(t) => s.send(Response::Trade(Box::new(trade(t).await))),
-        Request::Hl(r) => {
-            let out = s.clone();
-            crate::hl_worker::handle(r, move |resp| out.send(Response::Hl(Box::new(resp)))).await
-        }
-        Request::Wallet(r) => {
-            let out = s.clone();
-            crate::wallet_worker::handle(r, move |resp| out.send(Response::Hl(Box::new(resp)))).await
-        }
-    }
-}
-
-async fn trade(t: TradeRequest) -> TradeResponse {
-    let err = |e: anyhow::Error| format!("{e:#}");
-    let client = |creds| tr_broker::SnapTrade::new(creds).map_err(err);
-    match t {
-        TradeRequest::Preview { creds, req, ticket } => {
-            let result = match client(creds) {
-                Ok(c) => c.order_impact(&req).await.map(Box::new).map_err(err),
-                Err(e) => Err(e),
-            };
-            TradeResponse::Preview { ticket, result }
-        }
-        TradeRequest::Place { creds, preview, ticket } => {
-            let result = match client(creds) {
-                Ok(c) => c.place_previewed(&preview).await.map(|o| o.map(Box::new)),
-                Err(e) => Err(tr_broker::trading::PlaceError::NotSent(e)),
-            };
-            TradeResponse::Placed { ticket, preview, result }
-        }
-        TradeRequest::Cancel { creds, account, order } => {
-            let result = match client(creds) {
-                Ok(c) => c.cancel_order(&account, &order).await.map_err(err),
-                Err(e) => Err(e),
-            };
-            TradeResponse::Cancelled { account, order, result }
-        }
-        TradeRequest::Portal { creds, dark } => TradeResponse::Portal(match client(creds) {
-            Ok(c) => c.trading_portal_url(dark).await.map_err(err),
-            Err(e) => Err(e),
-        }),
-        TradeRequest::Capabilities { creds } => TradeResponse::Capabilities(match client(creds) {
-            Ok(c) => c.connection_capabilities().await.map_err(|e| {
-                let throttle = tr_broker::snaptrade::throttle(&e);
-                CapsError { message: err(e), throttled: throttle.is_some(), retry_after: throttle.flatten() }
-            }),
-            Err(message) => Err(CapsError { message, throttled: false, retry_after: None }),
-        }),
     }
 }
 

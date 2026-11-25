@@ -4,28 +4,14 @@
 //! drag and drop, pop-out windows, link groups, saved layouts), `panels` (per-kind pane
 //! content) and `settings_view` (preferences UI).
 
-mod broker;
 mod chrome;
-mod demo;
-mod faucet;
-mod hl;
-pub(crate) use hl::store_account as hl_store_account;
-mod hl_view;
-#[cfg(target_arch = "wasm32")]
-mod hl_web;
 mod hotkeys_view;
 mod options_view;
 mod palette_view;
 mod panels;
-mod portfolio_view;
 mod settings_view;
 mod theming;
-mod trading;
-mod wallet;
-mod wallet_view;
 mod workspace;
-
-pub use broker::PosSort;
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -58,33 +44,19 @@ const BOOK_POLL: Duration = Duration::from_millis(400);
 
 pub enum PaneKind {
     Chart(Box<ChartState>),
-    Feed {
-        filter: FeedFilter,
-    },
-    Ticker {
-        symbol: String,
-        trades: Vec<Trade>,
-        loading: bool,
-    },
-    Profile {
-        query: String,
-        data: Option<Box<Profile>>,
-        loading: bool,
-    },
+    Feed { filter: FeedFilter },
+    Ticker { symbol: String, trades: Vec<Trade>, loading: bool },
+    Profile { query: String, data: Option<Box<Profile>>, loading: bool },
     Politicians,
     Alerts,
     Watchlist,
     Help,
     Wei,
     Curve,
-    Search {
-        query: String,
-    },
+    Search { query: String },
     News(Box<NewsPane>),
     OrderBook(Box<BookPane>),
     Options(Box<OptionsPane>),
-    /// Brokerage accounts through SnapTrade (`PORT`, `ACCT`, `POS`, `ORD`, `ACTV`).
-    Portfolio(Box<broker::PortfolioPane>),
     Settings,
 }
 
@@ -214,7 +186,6 @@ impl PaneKind {
             },
             PaneKind::OrderBook(b) => format!("{} Depth", short(&b.symbol)),
             PaneKind::Options(o) => format!("{} Options", short(&o.symbol)),
-            PaneKind::Portfolio(p) => p.title(),
             PaneKind::Settings => "Settings".into(),
         }
     }
@@ -234,7 +205,6 @@ impl PaneKind {
             PaneKind::News(_) => "CN",
             PaneKind::OrderBook(_) => "OB",
             PaneKind::Options(_) => "OMON",
-            PaneKind::Portfolio(p) => p.view.code(),
             PaneKind::Settings => "PDF",
         }
     }
@@ -296,13 +266,6 @@ impl PaneKind {
             PaneKind::Options(o) => {
                 PaneSettings::Options { symbol: o.symbol.clone(), strikes: o.strikes, greeks: o.show_greeks }
             }
-            PaneKind::Portfolio(p) => PaneSettings::Portfolio {
-                view: p.view,
-                account: p.account.clone(),
-                symbol: p.symbol.clone(),
-                sort: p.sort,
-                open_only: p.open_only,
-            },
         }
     }
 
@@ -349,9 +312,7 @@ impl PaneKind {
             PaneSettings::Options { symbol, strikes, greeks } => {
                 PaneKind::Options(Box::new(OptionsPane::new(&symbol, strikes, greeks)))
             }
-            PaneSettings::Portfolio { view, account, symbol, sort, open_only } => {
-                PaneKind::Portfolio(Box::new(broker::PortfolioPane { view, account, symbol, sort, open_only }))
-            }
+            PaneSettings::RetiredPortfolio(_) => PaneKind::Watchlist,
         }
     }
 }
@@ -507,22 +468,15 @@ pub struct TerminalApp {
     /// Measured macOS title bar geometry (polled; changes with full screen).
     chrome: Option<tr_macos::Chrome>,
     last_chrome_poll: Option<Instant>,
-    /// Brokerage integration (SnapTrade credentials and the loaded portfolio).
-    broker: broker::BrokerState,
-    /// Order ticket and trading dialogs.
-    trading: trading::TradingState,
-    /// The paper-trading demo account (selected by default).
-    demo: demo::DemoState,
-    /// Hyperliquid (testnet): the account, the agent key and its confirmations.
-    hl: hl::HlState,
+
     /// ⌘K command palette.
     palette: crate::palette::Palette,
 }
 
 /// Resolve a run of words (`BTCUSD CRNCY AAPL US EQUITY MSFT`) into market keys.
-/// Lay fresh quotes over the ones shown, and return the keys that got one. A perp that was
+/// Lay fresh quotes over the ones shown. A perp that was
 /// asked for and left out has no other source, so its old quote goes rather than pass for current.
-fn merge_quotes(shown: &mut HashMap<String, Quote>, asked: &[String], quotes: Vec<Quote>) -> Vec<String> {
+fn merge_quotes(shown: &mut HashMap<String, Quote>, asked: &[String], quotes: Vec<Quote>) {
     let keys: Vec<String> = quotes.iter().map(|q| q.symbol.clone()).collect();
     for gone in asked.iter().filter(|k| tr_data::is_perp(k) && !keys.contains(k)) {
         shown.remove(gone);
@@ -530,7 +484,6 @@ fn merge_quotes(shown: &mut HashMap<String, Quote>, asked: &[String], quotes: Ve
     for q in quotes {
         shown.insert(q.symbol.clone(), q);
     }
-    keys
 }
 
 fn keys_from_words(words: &[String]) -> Vec<String> {
@@ -551,6 +504,29 @@ fn keys_from_words(words: &[String]) -> Vec<String> {
 
 fn settings_path() -> std::path::PathBuf {
     config_dir().join("settings.toml")
+}
+
+/// Open a URL or path with the system handler.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn open_external(target: &str) -> std::io::Result<()> {
+    let opener = if cfg!(target_os = "macos") {
+        "open"
+    } else if cfg!(target_os = "windows") {
+        "explorer"
+    } else {
+        "xdg-open"
+    };
+    std::process::Command::new(opener).arg(target).spawn().map(|_| ())
+}
+
+/// Open a URL in a new browser tab.
+#[cfg(target_arch = "wasm32")]
+pub fn open_external(target: &str) -> std::io::Result<()> {
+    let window = web_sys::window().ok_or_else(|| std::io::Error::other("no browser window"))?;
+    window
+        .open_with_url_and_target_and_features(target, "_blank", "noopener")
+        .map(|_| ())
+        .map_err(|_| std::io::Error::other("the browser blocked the new tab"))
 }
 
 fn prefs_path() -> std::path::PathBuf {
@@ -583,13 +559,7 @@ impl TerminalApp {
             };
         }
         let settings = crate::storage::read_config::<Settings>(&settings_path());
-        let broker = broker::BrokerState::load(provider.eq_ignore_ascii_case("sample"));
-        let (demo, demo_note) = demo::DemoState::load(demo::demo_path());
         let mut app = Self {
-            broker,
-            trading: Default::default(),
-            demo,
-            hl: hl::HlState::platform(),
             worker,
             provider,
             panes: Vec::new(),
@@ -684,17 +654,9 @@ impl TerminalApp {
             app.save_layout();
         }
         app.refresh_layout_names();
-        #[cfg(target_arch = "wasm32")]
-        {
-            app.hl.ctx = Some(ctx.clone());
-        }
-        app.hl_start();
         app.worker.send(Request::Latest { limit: 2_000 });
         app.worker.send(Request::SearchPoliticians(String::new()));
         app.worker.send(Request::Alerts);
-        if let Some(note) = demo_note {
-            app.trade_toast(note, false);
-        }
         app
     }
 
@@ -789,12 +751,7 @@ impl TerminalApp {
                 self.open_panel(PaneKind::Options(Box::new(OptionsPane::new(&s, 12, true))));
                 self.status = format!("{s}: option chain");
             }
-            Command::SymbolFunction(s, Function::Portfolio(view, arg)) => self.portfolio_command(view, &arg, Some(s)),
             Command::SymbolFunction(s, Function::Perp) => self.open_perp(Some(s)),
-            Command::SymbolFunction(s, Function::Trade(mut t)) => {
-                t.symbol = Some(s);
-                self.open_ticket(t, None);
-            }
             Command::SymbolFunction(s, f @ (Function::NewPanel(_) | Function::Split { .. })) => {
                 self.apply_with_symbol(f, Some(s));
             }
@@ -888,7 +845,7 @@ impl TerminalApp {
             Function::Update => {
                 if !tr_macos::updater::check_for_updates() {
                     let url = format!("{}/latest", tr_macos::updater::RELEASES);
-                    self.status = match broker::open_external(&url) {
+                    self.status = match open_external(&url) {
                         Ok(()) => "Opened the latest release on GitHub".into(),
                         Err(e) => format!("Could not open {url}: {e}"),
                     };
@@ -936,16 +893,6 @@ impl TerminalApp {
                 }
                 self.open_panel(PaneKind::Search { query: q });
             }
-            Function::Portfolio(view, arg) => self.portfolio_command(view, &arg, None),
-            Function::Trade(t) => self.open_ticket(t, None),
-            Function::AccountMode(live) => {
-                let mode = if live { prefs::AccountMode::Live } else { prefs::AccountMode::Demo };
-                if mode == self.prefs.trading.account_mode {
-                    self.status = format!("Already using the {} account", if live { "LIVE" } else { "DEMO" });
-                }
-                self.set_account_mode(mode, false);
-            }
-            Function::Kill => self.hl_kill(),
             Function::Perp => {
                 let key = symbol.or_else(|| self.focused_symbol());
                 self.open_perp(key);
@@ -1003,8 +950,7 @@ impl TerminalApp {
                     if quotes.len() > 20 {
                         self.wei_updated = Some(format!("updated {}", chrono::Local::now().format("%H:%M:%S")));
                     }
-                    let keys = merge_quotes(&mut self.quotes, &asked, quotes);
-                    self.demo_on_quotes(&keys);
+                    merge_quotes(&mut self.quotes, &asked, quotes);
                 }
                 Response::Latest(t) => self.latest = t,
                 Response::TickerTrades { pane, symbol, trades } => {
@@ -1073,13 +1019,6 @@ impl TerminalApp {
                         }
                     }
                 }
-                Response::Portfolio(result) => {
-                    let result = self.keep_simulated_trades(result);
-                    self.on_portfolio(result)
-                }
-                Response::BrokerRegistered(result) => self.on_broker_registered(result),
-                Response::BrokerPortal(result) => self.on_broker_portal(result),
-                Response::BrokerDisconnected(result) => self.on_broker_disconnected(result),
                 Response::Politicians(list) => self.politicians = list,
                 Response::Alerts(a) => self.alerts = a,
                 Response::NewAlerts(new) => {
@@ -1092,8 +1031,6 @@ impl TerminalApp {
                 Response::Status(s) => self.status = s,
                 Response::Curves(c) => self.curves = Some(c),
                 Response::SearchHits { query, hits } => self.net_hits = (query, hits),
-                Response::Trade(r) => self.on_trade(*r),
-                Response::Hl(r) => self.on_hl(*r),
                 Response::CongressRefreshed(summary) => {
                     self.congress_status = summary.to_string();
                     self.congress_checked = Some(chrono::Local::now());
@@ -1312,11 +1249,6 @@ impl TerminalApp {
             A::Watchlist => self.apply(Function::Watchlist),
             A::Refresh => self.apply(Function::Refresh),
             A::FrameTiming => self.show_perf = !self.show_perf,
-            A::Portfolio => self.apply(Function::Portfolio(command::PortView::Summary, String::new())),
-            A::Positions => self.apply(Function::Portfolio(command::PortView::Positions, String::new())),
-            A::Orders => self.apply(Function::Portfolio(command::PortView::Orders, String::new())),
-            A::Buy => self.quick_trade(true),
-            A::Sell => self.quick_trade(false),
             A::TogglePerp => self.apply(Function::Perp),
             A::NextPane => self.cycle_focus(1),
             A::PrevPane => self.cycle_focus(-1),
@@ -1405,8 +1337,6 @@ impl TerminalApp {
                 _ => {}
             }
         }
-        self.hl_periodic();
-        self.broker_periodic(&visible);
         if let Some((q, at)) = &self.search_pending
             && at.elapsed() > Duration::from_millis(300)
         {
@@ -1574,7 +1504,6 @@ impl eframe::App for TerminalApp {
         actions.extend(self.render_dock(ui, area, gap));
         actions.extend(self.render_windows(&ctx));
         self.run_actions(actions);
-        self.trading_windows(&ctx);
         self.toasts(&ctx);
 
         // TR_SMOKE_SECS=N: render for N seconds, log frame stats and quit (CI smoke test).
@@ -1616,9 +1545,6 @@ impl eframe::App for TerminalApp {
 
     fn on_exit(&mut self) {
         self.autosave();
-        if self.demo.save_error.is_some() {
-            self.demo.save();
-        }
     }
 }
 
@@ -1647,8 +1573,7 @@ mod tests {
                 .map(|x| (x.symbol.clone(), x))
                 .into();
         let asked: Vec<String> = ["xyz:AAPL", "xyz:GOLD", "AAPL US Equity"].map(String::from).to_vec();
-        let got = merge_quotes(&mut shown, &asked, vec![q("xyz:GOLD", 3960.0)]);
-        assert_eq!(got, ["xyz:GOLD"]);
+        merge_quotes(&mut shown, &asked, vec![q("xyz:GOLD", 3960.0)]);
         assert!(!shown.contains_key("xyz:AAPL"), "the perp the provider didn't quote");
         assert_eq!(shown["xyz:GOLD"].last, 3960.0);
         assert_eq!(shown["AAPL US Equity"].last, 336.5, "a listed instrument keeps its last quote");

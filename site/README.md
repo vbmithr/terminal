@@ -45,7 +45,9 @@ npm run check
   the download starts anyway.
   Without JavaScript the buttons link straight to `/download`.
 
-## Wallet sign-in (`/wallet/`)
+## Legacy wallet sign-in (`/wallet/`)
+
+Current Terminal builds do not use this route. It is documented here for older builds.
 
 `src/routes/wallet/` is where Terminal users create or open their built-in Hyperliquid
 **testnet** wallet (design: `docs/architecture/trading-hyperliquid.md` §4.5). The desktop app

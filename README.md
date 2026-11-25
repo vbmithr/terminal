@@ -4,10 +4,12 @@ A fast, keyboard-driven market terminal in pure Rust: TradingView-class GPU char
 Bloomberg Terminal look (dense tiled panes, monospace numbers, a command line like `AAPL <GO>`)
 across **stocks, ETFs, indices, FX, crypto, US Treasuries, futures/commodities and options**,
 plus **congressional trade tracking ingested directly from the official STOCK Act disclosure
-systems** and **your own brokerage accounts through [SnapTrade](https://snaptrade.com)**
-(read-only by default, with opt-in order entry). Native compact UI, themes from Bloomberg amber
+systems**. Native compact UI, themes from Bloomberg amber
 to Solarized, and a fully dockable
 workspace with saved layouts.
+
+Trading and account management are handled upstream. Saved portfolio panes from older builds
+open as watchlists, and obsolete trading hotkeys are ignored.
 
 ![Terminal: AAPL chart with congress trade markers and RSI, the Congress trades feed, world markets and a multi-asset watchlist](docs/img/overview.png)
 
@@ -29,8 +31,6 @@ workspace with saved layouts.
 | **Terminal Light** — the latest STOCK Act filings with party, chamber, owner and amount filters | **Docking** (Nord theme, sidebar on the right) — drag a tab onto the compass to tab or split |
 | ![Live theme editor: Monokai applied to the chart while its colours are shown in Settings](docs/img/theme-editor.png) | ![Theme gallery in Settings › Appearance](docs/img/theme-gallery.png) ![Congress marker hover card with disclosure lag](docs/img/hover-card.png) |
 | **Theme editor** — edit any colour, font or density live; save, duplicate, import/export TOML | **Theme gallery** and the **marker hover card** (politician, amount, traded/filed, disclosure lag) |
-| ![Portfolio summary: total value, unrealised P&L, cash, buying power, allocation bar, top holdings and accounts beside an AAPL chart](docs/img/portfolio.png) | ![Positions table with quantity, live last price, average cost, value and unrealised P&L](docs/img/positions.png) |
-| **Portfolio** — `PORT`: value, unrealised P&L, cash and buying power, allocation, top holdings, accounts (simulated sample shown) | **Positions** — `POS`: live terminal quotes (cyan) reprice holdings; click a row to chart it |
 
 Screenshots are from the Linux build under Xvfb with live data (October 2026); on macOS the same UI
 gets the native title bar with traffic lights, window vibrancy behind the sidebar and SF fonts.
@@ -146,32 +146,10 @@ gets the native title bar with traffic lights, window vibrancy behind the sideba
   numbers, segmented controls, spring animations, hover states and context menus. The System
   theme follows the OS appearance and accent colour; charts render at native retina scale with
   4x MSAA.
-- **Brokerage accounts (SnapTrade)** — connect your brokers once through SnapTrade's
-  Connection Portal (opened in your browser) and the terminal shows real accounts and balances
-  (`ACCT`), positions with unrealised P&L (`POS`), orders from the last 30 days (`ORD`), activity
-  such as trades, dividends, interest and transfers (`ACTV`) and a portfolio summary with
-  allocation (`PORT`). Holdings are repriced with the terminal's own live quotes; clicking a
-  position, order or activity row charts it, and right-click offers the option chain, news,
-  Congress trades and watchlist. `AAPL POS` / `AAPL ORD` filter to one security, the account picker
-  to one account. Stocks, ETFs, funds, crypto and options (OCC symbols shown as `AAPL 350C`) are
-  supported. Read-only unless you turn on trading (below); Connect Brokerage requests read-only
-  access. Without credentials the panes show a setup screen; offline (`TR_PROVIDER=sample` or
-  `TR_BROKER=sample`) they show a clearly labelled simulated portfolio. See
-  [Brokerage setup](#brokerage-setup-snaptrade).
-- **Demo account and easy trading** — a **DEMO** paper-trading account ($100,000 virtual cash) is
-  selected by default; the toolbar badge shows DEMO or a red **LIVE** and switches between them
-  (switching to live asks first and is remembered). Buy/Sell buttons sit on charts, watchlist rows
-  and positions (plus **Close**), ⇧B / ⇧S trade the security in focus, and `BUY AAPL 10`,
-  `SELL ALL TSLA`, `BUY NVDA $500`, `SELL MSFT 5 LMT 410` work from the command line or ⌘K. One
-  compact ticket: side, shares or dollars, market/limit (stops under More), live estimated cost
-  against buying power. Demo orders fill in one click at the live quote (limits and stops when
-  the quote crosses) and persist in the app data folder; Settings › Trading resets the account.
-  Live orders stay opt-in and go through SnapTrade's preview and a single confirmation. See
-  [Trading](#trading-opt-in).
 - **Command palette** — ⌘K (Ctrl+K on Linux and Windows) opens a centred, theme-matched palette
-  that fuzzy-searches every function code (`PORT`, `POS`, `ORD`, `OMON`, `THEME`, …), tickers
+  that fuzzy-searches every function code (`OMON`, `THEME`, `WEI`, …), tickers
   (load the quote and chart), new panels, layout presets and saved layouts, themes, Settings tabs
-  and workspace actions (move the sidebar, open Brokerage settings). Each row shows its shortcut;
+  and workspace actions such as moving the sidebar. Each row shows its shortcut;
   recent picks come first. ↑↓ select, ↵ open, Esc close.
 - **Hotkeys and preferences** — every hotkey is rebindable from a native shortcut table in
   Settings › Hotkeys and Help (click a binding, press the new keys); defaults for new charts and
@@ -235,7 +213,7 @@ Every push to `master` builds it and deploys it with the site to
 [terminal.rasmic.xyz/app](https://terminal.rasmic.xyz/app/). Pull requests get a preview;
 [site/README.md](site/README.md#deploys) covers the workflow and the secrets it needs.
 
-![The browser build in Chrome: a live BTCUSD chart from Binance beside a demo-account position](docs/img/web-live-crypto.png)
+![A live BTCUSD chart in an earlier browser build](docs/img/web-live-crypto.png)
 
 What the browser build can and can't do yet:
 
@@ -244,9 +222,8 @@ What the browser build can and can't do yet:
   them, so every other market shows sample data and the toolbar says "Crypto live". A same-origin
   proxy can fix that later.
 - HIP-3 perpetuals have no built-in browser market data source.
-- Congress disclosures, SnapTrade accounts and live order entry need the desktop app. The paper
-  trading demo account works.
-- Layouts, settings, themes and the demo account are saved in `localStorage` under `terminal/`.
+- Congress disclosures require a desktop build with the `congress` feature.
+- Layouts, settings, and themes are saved in `localStorage` under `terminal/`.
   The first load copies anything saved under the old `terminal-rs/` prefix, without overwriting
   newer entries.
 - Charts need WebGPU, since they read bars from storage buffers in the vertex shader. Browsers
@@ -267,87 +244,6 @@ Measured with Playwright driving Chrome 155 on an Apple M4 Pro:
   whole frame (medians across runs), and holds the display's 60 Hz.
 - egui's two emoji fonts, 740 KB together, load after the first frame instead of inside the `.wasm`.
 
-## Brokerage setup (SnapTrade)
-
-Everything happens in **Settings › Brokerage**, with no commands needed. Open it from the sidebar
-(Portfolio › **Brokerage Settings**), the toolbar's View menu (**Brokerage Accounts…**), the gear
-button on any portfolio pane, or the setup screen; `PORT SETUP` still works too.
-
-1. Create API keys (a client ID and consumer key) in the
-   [SnapTrade dashboard](https://dashboard.snaptrade.com). Personal keys work too.
-2. Enter the **Client ID** and **Consumer Key** (masked; **Show secrets** reveals them) and click
-   **Save**.
-3. Click **Register User**. This creates a SnapTrade user for this installation and saves its user
-   secret, which SnapTrade only returns once. With personal keys, leave the user fields empty.
-4. Click **Connect Brokerage…**. SnapTrade's Connection Portal opens in your browser with
-   read-only access; sign in to your broker there. New accounts appear within a minute.
-
-The status card at the top always says where you are and what to do next ("Not set up",
-"Connected · 3 accounts at 2 brokerages · synced 14:32", or the API's error). **Test Connection**
-reloads accounts and connections on demand. **Connected brokerages** lists every connection with
-its accounts; a connection the broker has expired shows **Reconnect…**, which re-authenticates it in
-the portal, and **Disconnect** removes a connection and its accounts from SnapTrade after an
-explicit confirmation.
-
-**Where credentials live.** On macOS the client ID, consumer key, user ID and user secret are
-stored together in the **Keychain** (generic password, service `terminal`, account
-`snaptrade`); credentials saved under the old service, `terminal-rs`, move there the first time
-the app reads them. Elsewhere they go in `<data dir>/secrets/snaptrade.toml` with owner-only permissions
-(0600 in a 0700 directory). They are never written to the repository, layouts, prefs or logs;
-request errors are scrubbed of the URL (which carries the user secret), and the settings screen
-masks secrets. **Forget Credentials** removes them. `SNAPTRADE_CLIENT_ID`,
-`SNAPTRADE_CONSUMER_KEY`, `SNAPTRADE_USER_ID` and `SNAPTRADE_USER_SECRET` override the saved
-values field by field (useful for CI or a shell profile), and `TR_SECRET_STORE=file` uses the
-file store on macOS.
-
-**How it talks to SnapTrade.** Requests go to `https://api.snaptrade.com` and are signed as the
-SnapTrade docs specify: `clientId` and a Unix `timestamp` in the query, and a `Signature` header
-holding a base64 HMAC-SHA256 (keyed with the consumer key) of the canonical JSON
-`{"content","path","query"}`. Portfolios refresh every two minutes while a portfolio pane is
-visible (every 20 s for five minutes after opening the portal); `PORT REFRESH` reloads on demand.
-Brokerage data can be delayed or cached by SnapTrade depending on your plan, which is why holdings
-are repriced with the terminal's live quotes where a market key exists.
-
-## Trading (opt-in)
-
-The **demo account** needs no setup: it is a local paper-trading account (`demo-account.toml` in
-the app data folder) with no commissions, no short selling and Day orders expiring at the 4 p.m.
-New York close. Switch to your brokerage accounts with the toolbar badge, `MODE LIVE`, or
-Settings › Trading (`DEMO` switches back).
-
-Live trading is **off** until you enable it in **Settings › Trading**, which asks you to
-acknowledge that confirmed orders are real. Then:
-
-1. Make sure the connection allows trading. Connections made with **Connect Brokerage** are
-   read-only; **Reconnect with Trading Access…** in Settings › Trading opens the Connection Portal
-   asking for trading access where the broker supports it (`trade-if-available`). Settings ›
-   Trading lists, per brokerage, whether trading is available, from SnapTrade's
-   `allows_trading` flag and each connection's access type.
-2. Open a ticket (`BUY AAPL 10`, a Buy/Sell button, ⇧B / ⇧S), pick the account and order type,
-   and click **Review**. The broker checks the order through SnapTrade's
-   [order impact](https://docs.snaptrade.com/reference/Trading/Trading_getOrderImpact) endpoint;
-   nothing is placed.
-3. The broker's estimate opens one confirmation dialog. **Send** places exactly the previewed trade
-   (`POST /trade/{tradeId}`). Editing the ticket after previewing, or waiting past the preview's
-   validity (SnapTrade expires it after five minutes), requires a new preview.
-   A preview is used up when it is sent. If the answer is lost (network error, timeout, 5xx),
-   the ticket reports the status as **unknown** and opens `ORD`, because the broker may have
-   accepted the order; only a 4xx is reported as a rejection.
-
-Which order types a broker accepts varies and SnapTrade does not publish it per broker, so the
-preview is where unsupported combinations are rejected. Dollar amounts work only for market/day
-orders at brokers that support notional orders; fractional share quantities are refused up front
-at brokers SnapTrade reports as not supporting them. Settings › Trading also has an optional
-**maximum order value** and a default account.
-
-Trading access is read once per brokerage connection (`/authorizations`), cached for an hour (on
-disk too) with a **Refresh** button. SnapTrade requests are limited to four at a time; a
-rate-limited read waits for `Retry-After` and retries, and a rate limit is shown as a quiet
-"retrying" note rather than an error. Orders are never retried automatically.
-
-Tests never place real orders: the trading client is exercised only against a local mock server,
-and the app's flows against the simulated portfolio and the demo account.
-
 ## Keyboard shortcuts and commands
 
 Press **F1** (or type `HELP`) for the full, searchable list; every hotkey can be rebound in
@@ -357,7 +253,6 @@ Settings › Hotkeys. On Linux and Windows ⌘ is Ctrl and ⌥ is Alt.
 |---|---|
 | ⌘K (Ctrl+K) | command palette: fuzzy search over commands, tickers, panels, layouts, themes, settings and actions |
 | F1 · F2 · F3 · F4 · F5 · F6 · F12 | help · Congress feed · politicians · alerts · watchlist · refresh filings · frame timing |
-| F7 · F8 · F9 | brokerage portfolio · positions · orders |
 | Tab · ⇧Tab | next · previous pane |
 | ⌘1 … ⌘0 · ⌘⇧O | new chart, watchlist, news, order book, world markets, yield curve, Congress, politicians, alerts, search pane · options chain |
 | ⌘D · ⌘⇧D · ⌘T · ⌘W · ⌘⇧P | split right · split down · new tab · close pane · pop out |
@@ -380,10 +275,6 @@ Settings › Hotkeys. On Linux and Windows ⌘ is Ctrl and ⌥ is Alt.
 | `NEW BOOK` · `SPLIT DOWN NEWS` · `POP` · `LINK GREEN` · `TITLE Desk` · `CLOSE` | add, split, pop out, link, rename, close panes |
 | `LAYOUT 4` · `LAYOUT SAVE Macro` · `LAYOUT Macro` · `LAYOUT RENAME Rates` · `LAYOUT DUP` · `LAYOUT DEL` · `LAYOUT EXPORT` | grid preset · saved layouts |
 | `THEME BLOOMBERG` · `THEME NEXT` · `THEME SYSTEM` · `THEME EDIT` · `THEME COMPACT` · `LAYOUT THEME ON` | themes |
-| `PORT` · `ACCT` · `POS` · `ORD` · `ACTV` · `AAPL POS` · `AAPL ORD` | brokerage portfolio · accounts and balances · positions · orders · activity · one security |
-| `PORT REFRESH` · `PORT CONNECT` · `PORT SETUP` (`BROKER`) | reload accounts · connect a broker in the browser · SnapTrade keys |
-| `BUY AAPL 10` · `SELL ALL TSLA` · `SELL MSFT 5 LMT 410` · `SELL TSLA 3 STP 250 LMT 245` · `BUY NVDA $500` · `TRADE` | order ticket, prefilled (demo: one click; live: review and confirm) |
-| `DEMO` · `MODE LIVE` · ⇧B · ⇧S | switch account mode · buy / sell the security in focus |
 | `SIDEBAR RIGHT` · `SIDEBAR` · `PREFS` · `HELP` | sidebar side or visibility · settings · help |
 | right-click chart / watchlist / feed row / sidebar toggle | context menu (chart type, indicators, draw, add to watchlist, who traded it, View menu) |
 
@@ -407,9 +298,6 @@ crates/data     MarketData trait; per-class router (Binance/Coinbase, Treasury.g
                 the browser router (crypto live, the rest sampled) and a tokio/browser task shim
 crates/chart    wgpu renderer, LOD pyramids, viewport math, axes, drawings, egui paint callback
 crates/congress Senate eFD + House Clerk parsers, rosters, SQLite store, refresh, alerts, performance
-crates/broker   SnapTrade client (request signing, accounts, balances, positions, orders, activity),
-                order entry (impact preview, place, cancel, capabilities), portfolio model and P&L,
-                Keychain / owner-only credential store, simulated sample and order simulator
 docs/analysis   REA research notes on TradingView chart UX
 ```
 
@@ -486,20 +374,6 @@ cargo bench -p tr-core && cargo bench -p tr-chart
 - Themes: every built-in round-trips through TOML, partial theme files inherit from the
   dark/light base, the themes folder store (save, rename, delete, name collisions), copy-on-write
   names and migration of older appearance preferences.
-- Brokerage: request signatures match values computed independently with Python's `hmac` over the
-  documented canonical JSON; an end-to-end test runs the client against a local mock SnapTrade
-  server that verifies every request's signature, timestamp and auth parameters and serves
-  fixtures shaped like the API's responses (stocks, ETFs, crypto, options, cash equivalents,
-  string and numeric decimals, a failing account); P&L for longs, shorts and option multipliers;
-  market-key mapping; OCC symbols; credential storage permissions and redaction; errors never
-  echo the user secret; every portfolio view renders.
-- Trading: order validation (prices per order type, stop-limit direction, notional rules,
-  path-safe ids); a mock SnapTrade trading server checks the signed symbol lookup, order impact,
-  placement of the previewed trade, cancel and portal requests; expired or simulated previews are
-  never sent; per-account capabilities from brokerage and connection; `BUY`/`SELL`/`TRADE`
-  parsing; edited tickets invalidate their preview; the simulator fills, rests and cancels orders.
-- The chart renders real frames offscreen on whatever adapter is present and checks pixels.
-
 ## Platform notes and limitations
 
 - macOS is the primary target (wgpu Metal backend); Linux works with Vulkan or GL. This repository

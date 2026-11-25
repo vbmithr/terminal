@@ -111,41 +111,6 @@ impl TerminalApp {
         ui.interact(chip, Id::new("source-chip"), Sense::hover()).on_hover_text(provider_label(&self.provider));
         x = chip.right() + 8.0;
 
-        // Which account trades: DEMO (paper) or LIVE (real money, in red). Click to switch.
-        let live_mode = !self.demo_mode();
-        let (label, fill) = if live_mode { ("LIVE", theme::down()) } else { ("DEMO", theme::accent()) };
-        let badge_text = p.layout_no_wrap(label.into(), mono(11.0), Color32::WHITE);
-        let badge = Rect::from_min_size(pos2(x, cy - 10.0), vec2(badge_text.size().x + 18.0, 20.0));
-        let resp = ui.interact(badge, Id::new("account-mode-badge"), Sense::click());
-        let fill = if resp.hovered() { fill } else { fill.gamma_multiply(0.9) };
-        p.rect_filled(badge, 10.0, fill);
-        p.galley(badge.center() - badge_text.size() / 2.0, badge_text, Color32::WHITE);
-        let tip = if live_mode {
-            "LIVE: portfolio panes and orders use your real brokerage accounts. Click to switch to the demo account."
-        } else {
-            "DEMO: paper trading with virtual cash. Click to switch to your live brokerage accounts."
-        };
-        if resp.on_hover_text(tip).clicked() {
-            let next = if live_mode { crate::prefs::AccountMode::Demo } else { crate::prefs::AccountMode::Live };
-            self.set_account_mode(next, false);
-        }
-        if live_mode {
-            // A red rule along the toolbar so live mode is never mistaken for the demo.
-            p.hline(rect.x_range(), rect.bottom() - 1.0, Stroke::new(2.0, theme::down()));
-        }
-        x = badge.right() + 10.0;
-        // A Hyperliquid account in LIVE is on testnet: say so next to the badge.
-        if live_mode && self.hl_master().is_some() {
-            let t = p.layout_no_wrap("TESTNET".into(), mono(11.0), Color32::BLACK);
-            let pill = Rect::from_min_size(pos2(x - 4.0, cy - 10.0), vec2(t.size().x + 18.0, 20.0));
-            p.rect_filled(pill, 10.0, amber());
-            p.galley(pill.center() - t.size() / 2.0, t, Color32::BLACK);
-            ui.interact(pill, Id::new("hl-testnet-badge"), Sense::hover()).on_hover_text(
-                "The Hyperliquid account in LIVE is on testnet (test funds). This build cannot reach mainnet.",
-            );
-            x = pill.right() + 10.0;
-        }
-
         // Right-hand cluster, laid out from the right edge: one-line clock (UTC on hover).
         let now = chrono::Local::now();
         let clock = p.layout_no_wrap(now.format("%a %d %b %H:%M:%S").to_string(), mono(11.5), text());
@@ -267,10 +232,6 @@ impl TerminalApp {
         }
         if ui.button("Settings…").clicked() {
             self.apply(Function::Settings);
-            ui.close();
-        }
-        if ui.button("Brokerage Accounts…").on_hover_text("Connect brokers through SnapTrade (read-only)").clicked() {
-            self.open_brokerage_settings();
             ui.close();
         }
         if ui.button("Commands & Hotkeys").clicked() {
@@ -418,7 +379,7 @@ impl TerminalApp {
             self.cmd_hist_pos = None;
             // The command line stays live, Bloomberg-style, unless the command opened the
             // order ticket (which takes the keyboard for its quantity) or the palette.
-            self.focus_cmd = !self.palette.open && !self.trading.ticket.as_ref().is_some_and(|t| t.focus_qty > 0);
+            self.focus_cmd = !self.palette.open;
             if !self.focus_cmd {
                 resp.surrender_focus();
             }
@@ -657,41 +618,6 @@ impl TerminalApp {
                 }
             }
 
-            section(ui, "Portfolio");
-            let focused_view = self.idx(self.focus).and_then(|i| match &self.panes[i].kind {
-                PaneKind::Portfolio(pp) => Some(pp.view),
-                _ => None,
-            });
-            let pf = self.shown_portfolio();
-            let value_badge = pf.filter(|p| !p.accounts.is_empty()).map(|p| {
-                let t = p.totals(None, |pos| super::broker::live_price(&self.quotes, &self.hl.mids, pos));
-                compact_money(t.value)
-            });
-            let open_orders = pf.map_or(0, |p| p.orders.iter().filter(|o| o.is_open()).count());
-            let orders_badge = (open_orders > 0).then(|| format!("{open_orders} open"));
-            use crate::command::PortView as V;
-            let setup = self.broker.mode() == super::broker::BrokerMode::Setup;
-            let rows: [(Icon, &str, V, Option<String>); 4] = [
-                (Icon::Grid, "Portfolio", V::Summary, if setup { Some("Set up".into()) } else { value_badge }),
-                (Icon::List, "Positions", V::Positions, None),
-                (Icon::Chart, "Orders", V::Orders, orders_badge),
-                (Icon::People, "Accounts", V::Accounts, None),
-            ];
-            for (icon, label, view, badge) in rows {
-                let trailing = badge.unwrap_or_else(|| view.code().to_string());
-                let resp = nav_row(ui, icon, label, Some(&trailing), focused_view == Some(view));
-                if resp.clicked() {
-                    out.push(SidebarCmd::Function(Function::Portfolio(view, String::new())));
-                }
-            }
-            let settings_open = self.idx(self.focus).is_some_and(|i| matches!(self.panes[i].kind, PaneKind::Settings))
-                && self.settings_tab == super::settings_view::SettingsTab::Brokerage;
-            let resp = nav_row(ui, Icon::Gear, "Brokerage Settings", None, settings_open)
-                .on_hover_text("Connect brokers through SnapTrade: keys, connections, test");
-            if resp.clicked() {
-                out.push(SidebarCmd::Function(Function::Portfolio(V::Summary, "SETUP".into())));
-            }
-
             section(ui, "Congress");
             let unread = self.alerts.iter().filter(|a| !a.seen).count();
             if nav_row(
@@ -907,16 +833,7 @@ impl TerminalApp {
             let mut p = layer.clone();
             p.multiply_opacity(1.0 - leave);
             widgets::card_on(&p, r, 0.0);
-            // Order entry prefixes its toasts (`+` filled/ok, `!` rejected); everything else
-            // is a Congress alert.
-            let (title, msg, color) = match msg.strip_prefix(super::trading::TOAST_PREFIX) {
-                Some(rest) => match rest.split_at_checked(1) {
-                    Some(("+", m)) => ("Trading", m, theme::up()),
-                    Some(("!", m)) => ("Trading · not done", m, theme::down()),
-                    _ => ("Trading", rest, amber()),
-                },
-                None => ("Congress Alert", msg.as_str(), amber()),
-            };
+            let (title, msg, color) = ("Congress Alert", msg.as_str(), amber());
             p.rect_filled(Rect::from_min_size(r.min + vec2(1.0, 6.0), vec2(3.0, r.height() - 12.0)), 1.5, color);
             widgets::draw_icon(
                 &p,
@@ -948,19 +865,6 @@ fn row_frame(ui: &mut Ui, selected: bool) -> egui::Response {
 }
 
 /// `$214.3K`, `$1.25M` for sidebar badges.
-fn compact_money(x: f64) -> String {
-    let a = x.abs();
-    let s = if a >= 1e9 {
-        format!("{:.2}B", a / 1e9)
-    } else if a >= 1e6 {
-        format!("{:.2}M", a / 1e6)
-    } else if a >= 1e4 {
-        format!("{:.1}K", a / 1e3)
-    } else {
-        format!("{a:.0}")
-    };
-    if x < 0.0 { format!("-${s}") } else { format!("${s}") }
-}
 
 fn nav_row(ui: &mut Ui, icon: Icon, label: &str, trailing: Option<&str>, selected: bool) -> egui::Response {
     let resp = row_frame(ui, selected);

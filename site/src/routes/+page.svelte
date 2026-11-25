@@ -7,7 +7,6 @@
 	import CongressCard from '#lib/cards/CongressCard.svelte';
 	import MarketsCard from '#lib/cards/MarketsCard.svelte';
 	import PaletteCard from '#lib/cards/PaletteCard.svelte';
-	import PortfolioCard from '#lib/cards/PortfolioCard.svelte';
 	import ThemesCard from '#lib/cards/ThemesCard.svelte';
 	import Showcase from '#lib/demo/Showcase.svelte';
 	import { Player } from '#lib/demo/player.svelte.js';
@@ -82,11 +81,6 @@
 			Visual: CongressCard
 		},
 		{
-			title: 'Your brokerage',
-			body: 'Connect your brokers through SnapTrade to see balances, positions, orders and activity, repriced at live quotes. Keys stay in your Mac’s Keychain.',
-			Visual: PortfolioCard
-		},
-		{
 			title: 'Your desk',
 			body: 'Dock any pane anywhere, link panes so one ticker drives them all, and save named layouts. Eight themes, from amber on black to Solarized and Nord, with a live editor.',
 			Visual: ThemesCard
@@ -100,7 +94,6 @@
 		{ keys: ['WEI'], label: 'World markets' },
 		{ keys: ['GC'], label: 'Treasury yield curve' },
 		{ keys: ['CONG'], label: 'Congress trades' },
-		{ keys: ['F7'], label: 'Portfolio' },
 		{ keys: ['⌘', '⌥', 'T'], label: 'Cycle themes' }
 	];
 </script>

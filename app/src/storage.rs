@@ -1,4 +1,4 @@
-//! Where preferences, settings, layouts, themes, palette history and the demo account are
+//! Where preferences, settings, layouts, themes and palette history are
 //! kept: files under the data directory on the desktop, `localStorage` entries keyed by path
 //! in the browser. Every saved document is TOML text.
 //!

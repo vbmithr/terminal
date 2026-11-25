@@ -19,20 +19,11 @@ pub enum SettingsTab {
     Hotkeys,
     Panels,
     Layouts,
-    Brokerage,
-    Trading,
 }
 
 impl SettingsTab {
-    pub(super) const ALL: [SettingsTab; 7] = [
-        SettingsTab::Appearance,
-        SettingsTab::Themes,
-        SettingsTab::Hotkeys,
-        SettingsTab::Panels,
-        SettingsTab::Layouts,
-        SettingsTab::Brokerage,
-        SettingsTab::Trading,
-    ];
+    pub(super) const ALL: [SettingsTab; 5] =
+        [SettingsTab::Appearance, SettingsTab::Themes, SettingsTab::Hotkeys, SettingsTab::Panels, SettingsTab::Layouts];
 
     pub(super) fn label(self) -> &'static str {
         match self {
@@ -41,8 +32,6 @@ impl SettingsTab {
             SettingsTab::Hotkeys => "Hotkeys",
             SettingsTab::Panels => "Panels",
             SettingsTab::Layouts => "Layouts",
-            SettingsTab::Brokerage => "Brokerage",
-            SettingsTab::Trading => "Trading",
         }
     }
 }
@@ -129,8 +118,6 @@ impl TerminalApp {
                 SettingsTab::Hotkeys => self.hotkeys_tab(ui, &mut cmds),
                 SettingsTab::Panels => self.panels_tab(ui, &mut cmds),
                 SettingsTab::Layouts => self.layouts_tab(ui, &mut cmds),
-                SettingsTab::Brokerage => self.brokerage_tab(ui),
-                SettingsTab::Trading => self.trading_tab(ui, &mut cmds),
             }
         });
         cmds
