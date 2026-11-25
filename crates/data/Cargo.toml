@@ -1,6 +1,6 @@
 [package]
 name = "tr-data"
-description = "Pluggable market-data providers (Alpaca, Yahoo, sample) and a SQLite bar cache"
+description = "Pluggable market-data providers (Alpaca, Yahoo, sample)"
 version.workspace = true
 edition.workspace = true
 
@@ -19,7 +19,6 @@ web-time = "1"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 tokio.workspace = true
-rusqlite.workspace = true
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
 

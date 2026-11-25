@@ -21,6 +21,8 @@ mod wallet_worker;
 mod web;
 mod widgets;
 mod worker;
+#[cfg(all(feature = "rayforce-history", not(target_arch = "wasm32")))]
+mod rayforce_history;
 
 use app::TerminalApp;
 use web_time::Instant;

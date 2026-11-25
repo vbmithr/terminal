@@ -18,13 +18,11 @@
 //!
 //! The browser build (`wasm32`) can only reach sources that allow cross-origin requests:
 //! [`for_browser`] serves live crypto through [`web::WebMarkets`] and sample data for the
-//! rest. It has no SQLite bar cache. When the page was built with a Terminal server URL
+//! rest. When the page was built with a Terminal server URL
 //! ([`web::server_url`]), crypto comes through the server first, as on the desktop.
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod alpaca;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod cache;
 pub mod crypto;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod markets;
@@ -47,9 +45,6 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 use tr_core::{AssetClass, Bar, Security, Timeframe, catalog};
-
-#[cfg(not(target_arch = "wasm32"))]
-pub use cache::BarCache;
 
 /// Latest quote for a symbol.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

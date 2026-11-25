@@ -403,7 +403,6 @@ impl ChartState {
         bars: Arc<Vec<Bar>>,
         gpu: SeriesGpu,
         prepended: usize,
-        from_cache: bool,
         exhausted: bool,
         full: bool,
         live: bool,
@@ -431,10 +430,8 @@ impl ChartState {
         self.gpu = Some(gpu);
         self.paging = false;
         self.exhausted = end_of_history(self.exhausted, exhausted, prepended, full);
-        if !from_cache {
-            self.loading = false;
-            self.stale = None;
-        }
+        self.loading = false;
+        self.stale = None;
         self.error = None;
         match self.viewport.as_mut() {
             None => {

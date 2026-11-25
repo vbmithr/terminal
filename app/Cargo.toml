@@ -6,6 +6,8 @@ edition.workspace = true
 default-run = "terminal"
 
 [features]
+congress = ["tr-congress/ingest"]
+rayforce-history = ["dep:rayforce"]
 # Browser build only: add wgpu's WebGL2 backend for browsers without WebGPU (about 1 MB more,
 # and charts stay off there because WebGL2 has no storage buffers).
 webgl = ["eframe/wgpu"]
@@ -76,3 +78,7 @@ web-sys = { version = "0.3", features = [
 [dev-dependencies]
 async-trait = "0.1"
 tr-turnkey = { workspace = true, features = ["mock"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies.rayforce]
+path = "../../rayforce-rs/rayforce"
+optional = true

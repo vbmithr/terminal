@@ -4,6 +4,10 @@ description = "STOCK Act disclosure ingest (Senate eFD + House Clerk PTRs) for T
 version.workspace = true
 edition.workspace = true
 
+[features]
+default = ["ingest"]
+ingest = ["dep:thiserror", "dep:serde_json", "dep:tokio", "dep:reqwest", "dep:rusqlite", "dep:tracing", "dep:scraper", "dep:quick-xml", "dep:zip", "dep:pdf-extract", "dep:futures"]
+
 [dependencies]
 anyhow.workspace = true
 chrono.workspace = true
@@ -12,17 +16,21 @@ regex.workspace = true
 
 # Ingest and storage: desktop only (the browser build has no SQLite and can't reach the sources).
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-thiserror.workspace = true
-serde_json.workspace = true
-tokio.workspace = true
-reqwest.workspace = true
-rusqlite.workspace = true
-tracing.workspace = true
-scraper = "0.27"
-quick-xml = { version = "0.42", features = ["serialize"] }
-zip = { version = "9", default-features = false, features = ["deflate"] }
-pdf-extract = "0.12"
-futures = "0.3"
+thiserror = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
+reqwest = { workspace = true, optional = true }
+rusqlite = { workspace = true, optional = true }
+tracing = { workspace = true, optional = true }
+scraper = { version = "0.27", optional = true }
+quick-xml = { version = "0.42", features = ["serialize"], optional = true }
+zip = { version = "9", default-features = false, features = ["deflate"], optional = true }
+pdf-extract = { version = "0.12", optional = true }
+futures = { version = "0.3", optional = true }
+
+[[example]]
+name = "ingest"
+required-features = ["ingest"]
 
 [dev-dependencies]
 tracing-subscriber.workspace = true

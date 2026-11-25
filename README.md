@@ -92,9 +92,9 @@ gets the native title bar with traffic lights, window vibrancy behind the sideba
 
   No keys are required. `TR_PROVIDER=sample` runs fully offline on deterministic, class-aware sample
   data (BTCUSD near 65,000, EURUSD near 1.09, US10Y near 4.2%) **with simulated live ticks**, and
-  the live router falls back to sample data when a source is unreachable. Bars are cached in SQLite
-  so charts paint from disk on start. Older history pages in as you scroll left.
-- **Congress trades** (key feature)
+  the live router falls back to sample data when a source is unreachable. The worker keeps active
+  bars in memory and pages in older history as you scroll left.
+- **Congress trades** (desktop, opt in with `--features congress`)
   - Ingests Periodic Transaction Reports from the **Senate eFD** (efdsearch.senate.gov: agreement
     + CSRF session, DataTables search API, HTML transaction tables) and the **House Clerk**
     (disclosures-clerk.house.gov: yearly `{year}FD.zip` XML index, PTR PDFs parsed with pure-Rust
@@ -181,25 +181,28 @@ gets the native title bar with traffic lights, window vibrancy behind the sideba
 ## Running
 
 ```sh
-cargo run --release                  # Yahoo data, congress ingest in the background
+cargo run --release                  # Yahoo data
 TR_PROVIDER=sample cargo run --release   # offline
 APCA_API_KEY_ID=… APCA_API_SECRET_KEY=… cargo run --release   # Alpaca
 ```
+
+For the optional Rayforce chart history path, see [Local Rayforce chart history](services/rayforce/README.md).
 
 Desktop preferences and workspace settings are written to `prefs.toml` and
 `settings.toml`. Older JSON configuration files are ignored.
 
 On Linux, preferences, settings, layouts and themes live in `$XDG_CONFIG_HOME/terminal`
 (`~/.config/terminal` by default); persistent data and credentials live in
-`$XDG_DATA_HOME/terminal` (`~/.local/share/terminal`); and the bar cache lives in
-`$XDG_CACHE_HOME/terminal` (`~/.cache/terminal`). On first launch, existing configuration is
+`$XDG_DATA_HOME/terminal` (`~/.local/share/terminal`). On first launch, existing configuration is
 copied from the data directory without overwriting files already in the config directory; the
-old files are kept as a backup. The bar cache is rebuilt rather than moved. On macOS, files live
+old files are kept as a backup. On macOS, files live
 in `~/Library/Application Support/terminal`. Setting `TR_DATA_DIR` keeps all files together in
 that directory and disables the Linux split. Versions from before the project was renamed
 used a `terminal-rs` folder in the same place; the first launch moves it to `terminal` and leaves
-a link at the old path, so builds that still use the old name find the same files. The first
-congress ingest covers the current and previous year (a few minutes; it runs in the background
+a link at the old path, so builds that still use the old name find the same files.
+
+The default desktop executable has no SQLite dependency. With `--features congress`,
+the first Congress ingest covers the current and previous year (a few minutes; it runs in the background
 while you work).
 `cargo run -p tr-congress --example ingest -- congress.sqlite3` runs one ingest from the CLI.
 
@@ -395,14 +398,14 @@ app/            eframe shell: command line, docked panes, chart widget, panels
   prefs.rs      appearance, keymap and panel defaults (prefs.toml)
   themes.rs     theme model, built-in themes, TOML theme files and the themes folder
   app/          workspace (drag and drop, pop-out windows, link groups), panels, settings, chrome
-  worker.rs     tokio runtime: all network, SQLite, pyramid and indicator work (UI never blocks)
+  worker.rs     tokio runtime: network, chart preparation and optional Congress ingest
   storage.rs    saved files: the data folder on desktop, localStorage in the browser
   web.rs        browser entry point (eframe web runner), console logging, frame timings
   web/          the page that hosts the browser build
 crates/core     Bar/Series, timeframes, market keys + security catalog, indicators and their
                 registry (codes, parameters, panes, levels), sample data
 crates/data     MarketData trait; per-class router (Binance/Coinbase, Treasury.gov/FRED, Yahoo,
-                Alpaca), websocket live feeds, sample provider with simulated ticks; bar cache;
+                Alpaca), websocket live feeds, sample provider with simulated ticks;
                 the browser router (crypto live, the rest sampled) and a tokio/browser task shim
 crates/chart    wgpu renderer, LOD pyramids, viewport math, axes, drawings, egui paint callback
 crates/congress Senate eFD + House Clerk parsers, rosters, SQLite store, refresh, alerts, performance
@@ -421,7 +424,7 @@ into integer and fraction for f32 precision at millions of bars. Axes, legend, c
 markers are cheap egui shapes.
 
 **Threading.** The UI thread sends requests to the worker and drains responses each frame; history
-fetches, pyramid building (≈ 200 ms for 1M bars), indicators, SQLite queries and the congress ingest
+fetches, pyramid building (≈ 200 ms for 1M bars), indicators and optional Congress storage and ingest
 all run on tokio tasks. The worker owns each chart's bar series, so initial history, paging and live
 websocket ticks merge into one copy; live updates are coalesced to at most four GPU re-uploads a
 second.
@@ -430,8 +433,8 @@ second.
 
 Measured on Linux with Mesa **llvmpipe (a CPU software rasterizer)** — a real GPU is much faster:
 
-- **Cold start**: window and GPU ready in **143 ms**; charts paint from the SQLite cache as soon as
-  the worker answers.
+- **Cold start**: window and GPU ready in **143 ms** in the benchmark build. Charts paint when
+  the worker receives history.
 - **1M-bar pan/zoom** (`cargo run --release -p tr-chart --example framebench`, 1600×900, candles +
   volume + 2 overlays, 300 frames per phase):
 

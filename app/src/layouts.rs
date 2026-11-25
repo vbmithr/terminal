@@ -235,11 +235,15 @@ impl LayoutDoc {
         Ok(toml::to_string_pretty(self)?)
     }
 
-    /// The default workspace: chart, Congress feed, world markets and watchlist.
+    /// The default workspace: chart, world markets, watchlist and an optional Congress feed.
     pub fn default_workspace(name: &str, defaults: &crate::prefs::PanelDefaults) -> LayoutDoc {
         let panes = vec![
             chart_settings("AAPL US Equity", defaults),
-            PaneSettings::Feed { filter: None },
+            if cfg!(all(feature = "congress", not(target_arch = "wasm32"))) {
+                PaneSettings::Feed { filter: None }
+            } else {
+                PaneSettings::Curve
+            },
             PaneSettings::Wei,
             PaneSettings::Watchlist,
         ];

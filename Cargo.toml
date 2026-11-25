@@ -13,7 +13,7 @@ tr-core = { path = "crates/core" }
 tr-broker = { path = "crates/broker" }
 tr-hl = { path = "crates/hl" }
 tr-turnkey = { path = "crates/turnkey" }
-tr-congress = { path = "crates/congress" }
+tr-congress = { path = "crates/congress", default-features = false }
 tr-data = { path = "crates/data" }
 tr-chart = { path = "crates/chart" }
 tr-macos = { path = "crates/macos" }

@@ -988,25 +988,13 @@ impl TerminalApp {
     fn drain(&mut self) {
         while let Ok(r) = self.worker.rx.try_recv() {
             match r {
-                Response::History {
-                    pane,
-                    generation,
-                    symbol,
-                    tf,
-                    bars,
-                    gpu,
-                    prepended,
-                    from_cache,
-                    exhausted,
-                    full,
-                    live,
-                } => {
+                Response::History { pane, generation, symbol, tf, bars, gpu, prepended, exhausted, full, live } => {
                     let worker = &self.worker;
                     if let Some(PaneKind::Chart(c)) = self.panes.iter_mut().find(|p| p.id == pane).map(|p| &mut p.kind)
                         && c.symbol == symbol
                         && c.tf == tf
                     {
-                        c.on_history(generation, bars, gpu, prepended, from_cache, exhausted, full, live, worker);
+                        c.on_history(generation, bars, gpu, prepended, exhausted, full, live, worker);
                     }
                 }
                 Response::HistoryError { pane, generation, error } => {
@@ -1161,8 +1149,8 @@ impl TerminalApp {
 
     /// Freshness line for the Congress feed: last check, newest filing, next check.
     fn congress_freshness(&self) -> String {
-        if cfg!(target_arch = "wasm32") {
-            return "desktop app only for now".into();
+        if cfg!(any(target_arch = "wasm32", not(feature = "congress"))) {
+            return crate::congress_view::UNAVAILABLE_NOTE.into();
         }
         let newest = self.latest.iter().map(|t| t.filed_date).max();
         let minutes = std::env::var("TR_CONGRESS_REFRESH_MIN")

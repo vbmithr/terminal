@@ -1,0 +1,37 @@
+;; Keep this endpoint on TCP even when clients run on the same host.
+(.ipc.transport 'tcp)
+;; The operator config contains values only. Load the adapter from source.
+(set config_arg (at (at (.sys.args) 'user) 'config))
+(set config_path (if (nil? config_arg) "history.config.rfl" config_arg))
+(if (== config_path "") (raise "--config requires a file path") null)
+(set history_config (read-value (read config_path)))
+(set coinlake_config (at history_config 'coinlake))
+(load "coinlake.rfl")
+
+(set empty_keys (list (take ['none] 0) (take [0] 0) (take [0] 0)))
+(set page_keys empty_keys)
+(set page_entries (list))
+
+(set bar_history_v1
+  (fn [series end_ limit_]
+    (do
+      (if (or (< limit_ 1) (> limit_ 5000)) (raise "bar limit must be between 1 and 5000") null)
+      (if (== (in (type series) ['sym 'SYM]) false) (raise "series must be a symbol") null)
+      (let bound (if (nil? end_) -9223372036854775807 (as 'I64 end_)))
+      (let matches (where (and (== (at page_keys 0) series) (== (at page_keys 1) bound) (== (at page_keys 2) limit_))))
+      (let idx (if (> (count matches) 0) (last matches) -1))
+      (let entry (if (>= idx 0) (at page_entries idx) null))
+      (let now (timestamp 'global))
+      (if (if (>= idx 0) (< now (+ (first entry) 0D00:01:00)) false)
+          (dict [page fetched_at cache_hit] (list (at entry 1) (first entry) true))
+          (do
+            (let page (bar_source series end_ limit_))
+            (let fetched (timestamp 'global))
+            (if (>= (count page_entries) 64)
+                (do (set page_keys empty_keys) (set page_entries (list)))
+                null)
+            (set page_keys (list (concat (at page_keys 0) (enlist series))
+                                 (concat (at page_keys 1) (enlist bound))
+                                 (concat (at page_keys 2) (enlist limit_))))
+            (set page_entries (concat page_entries (list (list fetched page))))
+            (dict [page fetched_at cache_hit] (list page fetched false)))))))

@@ -1,5 +1,4 @@
-//! The browser build's stand-in for the SQLite store: always empty, because the browser
-//! can't fetch disclosures yet. It keeps the desktop store's method signatures so callers
+//! Empty store for builds without Congress ingestion. It keeps the desktop store's method signatures so callers
 //! compile unchanged.
 //!
 //! TODO(web proxy): fill this from a same-origin proxy for Senate eFD and the House Clerk.
@@ -43,7 +42,7 @@ impl Db {
     }
 
     pub fn set_tracked(&self, _politician_id: i64, _tracked: bool) -> Result<()> {
-        bail!("tracking needs congressional data, which the browser build can't load yet")
+        bail!("Congress ingestion is disabled in this build")
     }
 
     pub fn is_tracked(&self, _politician_id: i64) -> Result<bool> {

@@ -1,9 +1,9 @@
-//! Background worker. All network, SQLite, indicator and LOD-pyramid work runs on a
+//! Background worker. All network, optional Congress storage, indicator and LOD-pyramid work runs on a
 //! tokio runtime; the UI thread only sends [`Request`]s and drains [`Response`]s, so it
 //! never blocks.
 //!
 //! In the browser (`wasm32`) the same requests run as tasks on the page's event loop
-//! ([`tr_data::rt`]). There is no bar cache or Congress ingest there, and CPU work such as
+//! ([`tr_data::rt`]). There is no Congress ingest there, and CPU work such as
 //! indicators runs inline.
 
 use std::collections::HashMap;
@@ -17,13 +17,11 @@ use tr_chart::scene::{Overlay, SeriesGpu, line_ref, marker_ref};
 use tr_congress::db::{Alert, PoliticianSummary};
 use tr_congress::model::NewTradeAlert;
 use tr_congress::performance::{self, Performance, TradeReturn};
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "congress"))]
 use tr_congress::refresh::{self, HttpSource, RefreshConfig};
 use tr_congress::{Db, Politician, Trade};
 use tr_core::indicators::registry::{Input, Plot, Tone};
 use tr_core::{Bar, Security, Series, Timeframe};
-#[cfg(not(target_arch = "wasm32"))]
-use tr_data::BarCache;
 use tr_data::{Provider, Quote, SearchHit, YieldCurves, rt};
 
 use crate::command::IndicatorSpec;
@@ -261,7 +259,7 @@ pub enum Response {
         gpu: SeriesGpu,
         /// Number of bars prepended (paging), 0 otherwise.
         prepended: usize,
-        from_cache: bool,
+
         exhausted: bool,
         /// A full load from the provider. Its `exhausted` replaces the chart's, which may have
         /// come from the source the chart showed before.
@@ -309,10 +307,10 @@ pub enum Response {
     Politicians(Vec<PoliticianSummary>),
     Alerts(Vec<Alert>),
     // Only the desktop's Congress ingest raises these.
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    #[cfg_attr(any(target_arch = "wasm32", not(feature = "congress")), allow(dead_code))]
     NewAlerts(Vec<NewTradeAlert>),
     Status(String),
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    #[cfg_attr(any(target_arch = "wasm32", not(feature = "congress")), allow(dead_code))]
     CongressRefreshed(String),
     Curves(Box<YieldCurves>),
     SearchHits {
@@ -337,20 +335,46 @@ type SeriesMap = HashMap<PaneId, (u64, Arc<Vec<Bar>>)>;
 
 struct Shared {
     provider: Provider,
+    #[cfg(all(feature = "rayforce-history", not(target_arch = "wasm32")))]
+    rayforce: Option<crate::rayforce_history::History>,
     /// Authoritative bars per chart pane (history, paging and live ticks all merge here),
     /// tagged with the pane's load generation.
     series: std::sync::Mutex<SeriesMap>,
     /// Counts each chart pane's reloads for a changed data source, up once as one starts and again
     /// when it's done (odd while it runs), so a page of older bars that spans one is dropped.
     sources: std::sync::Mutex<HashMap<PaneId, u64>>,
-    #[cfg(not(target_arch = "wasm32"))]
-    cache: std::sync::Mutex<Option<BarCache>>,
+
     db: Mutex<Db>,
     out: mpsc::Sender<Response>,
     ctx: egui::Context,
 }
 
 impl Shared {
+    fn rayforce_chart(&self, symbol: &str) -> bool {
+        #[cfg(all(feature = "rayforce-history", not(target_arch = "wasm32")))]
+        return self.rayforce.as_ref().is_some_and(|history| history.key == symbol);
+        #[cfg(not(all(feature = "rayforce-history", not(target_arch = "wasm32"))))]
+        {
+            let _ = symbol;
+            false
+        }
+    }
+
+    async fn chart_history(
+        &self,
+        symbol: &str,
+        tf: Timeframe,
+        end: Option<i64>,
+        limit: usize,
+    ) -> anyhow::Result<Vec<Bar>> {
+        #[cfg(all(feature = "rayforce-history", not(target_arch = "wasm32")))]
+        if let Some(history) = self.rayforce.as_ref().filter(|history| history.key == symbol) {
+            anyhow::ensure!(tf == Timeframe::H1, "Rayforce chart history currently supports 1H");
+            return history.fetch(end, limit).await;
+        }
+        self.provider.history(symbol, tf, end, limit).await
+    }
+
     fn send(&self, r: Response) {
         let _ = self.out.send(r);
         self.ctx.request_repaint();
@@ -409,30 +433,20 @@ fn xdg_dir(_var: &str, default: PathBuf) -> PathBuf {
     default
 }
 
-/// Regenerable chart history is a cache on Linux.
-#[cfg(not(target_arch = "wasm32"))]
-fn cache_dir() -> PathBuf {
-    if cfg!(test) || !cfg!(target_os = "linux") || std::env::var_os("TR_DATA_DIR").is_some() {
-        return data_dir();
-    }
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-    xdg_dir("XDG_CACHE_HOME", home.join(".cache")).join("terminal")
-}
-
 impl Worker {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn spawn(ctx: egui::Context, provider: Provider) -> anyhow::Result<Self> {
-        let dir = data_dir();
-        std::fs::create_dir_all(&dir)?;
-        let db = Db::open(dir.join("congress.sqlite3")).or_else(|e| {
-            tracing::warn!("congress db unavailable ({e:#}); using in-memory store");
-            Db::open_in_memory()
-        })?;
-        let cache = std::fs::create_dir_all(cache_dir())
-            .map_err(anyhow::Error::from)
-            .and_then(|()| BarCache::open(cache_dir().join("bars.sqlite3")))
-            .map_err(|e| tracing::warn!("bar cache unavailable: {e:#}"))
-            .ok();
+        #[cfg(feature = "congress")]
+        let db = {
+            let dir = data_dir();
+            std::fs::create_dir_all(&dir)?;
+            Db::open(dir.join("congress.sqlite3")).or_else(|e| {
+                tracing::warn!("congress db unavailable ({e:#}); using in-memory store");
+                Db::open_in_memory()
+            })?
+        };
+        #[cfg(not(feature = "congress"))]
+        let db = Db::open_in_memory()?;
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(4)
             .enable_all()
@@ -444,7 +458,8 @@ impl Worker {
             provider,
             series: Default::default(),
             sources: Default::default(),
-            cache: std::sync::Mutex::new(cache),
+            #[cfg(feature = "rayforce-history")]
+            rayforce: crate::rayforce_history::History::configured()?,
             db: Mutex::new(db),
             out,
             ctx,
@@ -460,26 +475,29 @@ impl Worker {
         });
 
         // Scheduled congressional disclosure refresh.
-        let s = shared.clone();
-        rt.spawn(async move {
-            let minutes: u64 = std::env::var("TR_CONGRESS_REFRESH_MIN")
-                .ok()
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(CONGRESS_REFRESH_MIN);
-            if minutes == 0 {
-                return;
-            }
-            tokio::time::sleep(Duration::from_secs(3)).await;
-            let mut tick = tokio::time::interval(Duration::from_secs(minutes * 60));
-            loop {
-                tick.tick().await;
-                congress_refresh(&s).await;
-            }
-        });
+        #[cfg(feature = "congress")]
+        {
+            let s = shared.clone();
+            rt.spawn(async move {
+                let minutes: u64 = std::env::var("TR_CONGRESS_REFRESH_MIN")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(CONGRESS_REFRESH_MIN);
+                if minutes == 0 {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                let mut tick = tokio::time::interval(Duration::from_secs(minutes * 60));
+                loop {
+                    tick.tick().await;
+                    congress_refresh(&s).await;
+                }
+            });
+        }
         Ok(Self { tx, rx, _rt: rt })
     }
 
-    /// The browser worker: tasks on the page's event loop, no disk cache, an empty Congress store.
+    /// The browser worker: tasks on the page's event loop, an empty Congress store.
     #[cfg(target_arch = "wasm32")]
     pub fn spawn(ctx: egui::Context, provider: Provider) -> anyhow::Result<Self> {
         let (tx, mut req_rx) = tokio::sync::mpsc::unbounded_channel::<Request>();
@@ -506,7 +524,7 @@ impl Worker {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "congress"))]
 async fn congress_refresh(s: &Shared) {
     s.send(Response::Status("Refreshing congressional disclosures (Senate eFD + House Clerk)…".into()));
     let source = match HttpSource::new() {
@@ -526,33 +544,10 @@ async fn congress_refresh(s: &Shared) {
 }
 
 // TODO(web proxy): Senate eFD and the House Clerk don't allow cross-origin requests.
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", not(feature = "congress")))]
 async fn congress_refresh(s: &Shared) {
-    s.send(Response::Status(crate::congress_view::WEB_NOTE.into()));
+    s.send(Response::Status(crate::congress_view::UNAVAILABLE_NOTE.into()));
 }
-
-/// Bars saved by an earlier session, to paint before the network answers.
-#[cfg(not(target_arch = "wasm32"))]
-fn cached_bars(s: &Shared, symbol: &str, tf: Timeframe, limit: usize) -> Option<Vec<Bar>> {
-    s.cache.lock().ok().and_then(|c| c.as_ref().and_then(|c| c.load(symbol, tf, limit).ok()))
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn cache_bars(s: &Shared, symbol: &str, tf: Timeframe, bars: &[Bar]) {
-    if let Ok(mut c) = s.cache.lock()
-        && let Some(c) = c.as_mut()
-    {
-        let _ = c.store(symbol, tf, bars);
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
-fn cached_bars(_: &Shared, _: &str, _: Timeframe, _: usize) -> Option<Vec<Bar>> {
-    None
-}
-
-#[cfg(target_arch = "wasm32")]
-fn cache_bars(_: &Shared, _: &str, _: Timeframe, _: &[Bar]) {}
 
 fn overlay(values: &[f64], color: egui::Color32, kind: LineKind) -> Overlay {
     let line = if kind == LineKind::Dots { marker_ref(values) } else { line_ref(values) };
@@ -640,30 +635,12 @@ async fn handle(s: &Arc<Shared>, req: Request) {
             if !claim_series(s, pane, generation) {
                 return; // a newer load for this pane is already running
             }
-            // Paint from the disk cache immediately, then refresh from the network.
-            if let Some(bars) = cached_bars(s, &symbol, tf, limit).filter(|b| !b.is_empty()) {
-                let bars = Arc::new(bars);
-                let gpu = build_gpu(bars.clone()).await;
-                s.send(Response::History {
-                    pane,
-                    generation,
-                    symbol: symbol.clone(),
-                    tf,
-                    bars,
-                    gpu,
-                    prepended: 0,
-                    from_cache: true,
-                    exhausted: false,
-                    full: false,
-                    live: false,
-                });
-            }
-            match s.provider.history(&symbol, tf, None, limit).await {
+            match s.chart_history(&symbol, tf, None, limit).await {
                 Ok(bars) if !bars.is_empty() => loaded(s, pane, generation, symbol, tf, limit, bars).await,
                 Ok(_) => s.send(Response::HistoryError { pane, generation, error: format!("no data for {symbol}") }),
                 Err(e) => {
                     s.send(Response::HistoryError { pane, generation, error: format!("{e:#}") });
-                    if tr_data::is_perp(&symbol) {
+                    if tr_data::is_perp(&symbol) && !s.rayforce_chart(&symbol) {
                         retry_perp(s.clone(), pane, generation, symbol, tf, limit);
                     }
                 }
@@ -679,7 +656,7 @@ async fn handle(s: &Arc<Shared>, req: Request) {
             if source % 2 == 1 {
                 return;
             }
-            match s.provider.history(&symbol, tf, Some(first.ts), limit).await {
+            match s.chart_history(&symbol, tf, Some(first.ts), limit).await {
                 Ok(older) => {
                     let older: Vec<Bar> = older.into_iter().filter(|b| b.ts < first.ts).collect();
                     let prepended = older.len();
@@ -704,7 +681,7 @@ async fn handle(s: &Arc<Shared>, req: Request) {
                         bars,
                         gpu,
                         prepended,
-                        from_cache: false,
+
                         exhausted: prepended == 0,
                         full: false,
                         live: false,
@@ -722,7 +699,7 @@ async fn handle(s: &Arc<Shared>, req: Request) {
         }
         Request::Compare { pane, generation, symbol, tf, base } => {
             let limit = base.len().max(100);
-            match s.provider.history(&symbol, tf, None, limit).await {
+            match s.chart_history(&symbol, tf, None, limit).await {
                 Ok(other) => {
                     let line = rt::blocking(move || line_ref(&align_compare(&base, &other))).await;
                     if let Some(line) = line {
@@ -953,7 +930,7 @@ fn apply_live_bar(bars: &mut Vec<Bar>, bar: Bar) -> Applied {
     Applied { changed, inserted: bars.len() > len && bars.last().map(|b| b.ts) == last }
 }
 
-/// A full load's bars: cache them, show them and start the live feed, unless a newer load for
+/// A full load's bars: show them and start the live feed, unless a newer load for
 /// the pane has taken over.
 async fn loaded(
     s: &Arc<Shared>,
@@ -964,7 +941,6 @@ async fn loaded(
     limit: usize,
     bars: Vec<Bar>,
 ) {
-    cache_bars(s, &symbol, tf, &bars);
     let exhausted = bars.len() < limit / 2;
     let bars = Arc::new(bars);
     if !store_series(s, pane, generation, bars.clone()) {
@@ -979,17 +955,19 @@ async fn loaded(
         bars,
         gpu,
         prepended: 0,
-        from_cache: false,
+
         exhausted,
         full: true,
         live: false,
     });
-    start_live(s.clone(), pane, generation, symbol, tf, limit);
+    if !s.rayforce_chart(&symbol) {
+        start_live(s.clone(), pane, generation, symbol, tf, limit);
+    }
 }
 
 /// A HIP-3 perp has no source but the Terminal server, so nothing else picks up its chart when
 /// the server is away. Ask again every [`PERP_RETRY`] while the pane still shows this load; the
-/// chart keeps showing the first failure (or its cached bars) until one works.
+/// chart keeps showing the first failure until one works.
 fn retry_perp(s: Arc<Shared>, pane: PaneId, generation: u64, symbol: String, tf: Timeframe, limit: usize) {
     rt::spawn(async move {
         loop {
@@ -997,7 +975,7 @@ fn retry_perp(s: Arc<Shared>, pane: PaneId, generation: u64, symbol: String, tf:
             if current_series(&s, pane, generation).is_none() {
                 return;
             }
-            match s.provider.history(&symbol, tf, None, limit).await {
+            match s.chart_history(&symbol, tf, None, limit).await {
                 Ok(bars) if !bars.is_empty() => return loaded(&s, pane, generation, symbol, tf, limit, bars).await,
                 Ok(_) => {
                     return s.send(Response::HistoryError { pane, generation, error: format!("no data for {symbol}") });
@@ -1051,7 +1029,7 @@ fn start_live(s: Arc<Shared>, pane: PaneId, generation: u64, symbol: String, tf:
                         bars,
                         gpu,
                         prepended: 0,
-                        from_cache: false,
+
                         exhausted: false,
                         full: false,
                         // A bar slotted into a gap shifts everything after it: send it as a
@@ -1199,7 +1177,8 @@ mod tests {
             provider: std::sync::Arc::new(tr_data::sample::SampleProvider::at(0, 10)),
             series: Default::default(),
             sources: Default::default(),
-            cache: std::sync::Mutex::new(None),
+            #[cfg(all(feature = "rayforce-history", not(target_arch = "wasm32")))]
+            rayforce: None,
             db: Mutex::new(Db::open_in_memory().unwrap()),
             out,
             ctx: egui::Context::default(),
@@ -1278,7 +1257,8 @@ mod tests {
             provider,
             series: Default::default(),
             sources: Default::default(),
-            cache: std::sync::Mutex::new(None),
+            #[cfg(all(feature = "rayforce-history", not(target_arch = "wasm32")))]
+            rayforce: None,
             db: Mutex::new(Db::open_in_memory().unwrap()),
             out,
             ctx: egui::Context::default(),
@@ -1328,7 +1308,8 @@ mod tests {
             provider: provider.clone(),
             series: Default::default(),
             sources: Default::default(),
-            cache: std::sync::Mutex::new(None),
+            #[cfg(all(feature = "rayforce-history", not(target_arch = "wasm32")))]
+            rayforce: None,
             db: Mutex::new(Db::open_in_memory().unwrap()),
             out,
             ctx: egui::Context::default(),
