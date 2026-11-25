@@ -1,76 +1,141 @@
-//! Chart history over Rayforce IPC.
+//! Chart history over Rayforce IPC, from the front process.
+//!
+//! The front (`front.rfl` in dm's `ocaml/src/rftp`) is the one address Terminal is configured
+//! with: `data.rayforce` in `prefs.toml`. It lists what it serves (`front_listings`) and answers
+//! history for a listing (`front_history`). A chart's market key goes to it as it is, and the
+//! front resolves the alias to a listing, so Terminal holds no venue, symbol or series: spot and
+//! perpetual stay distinct because the front's listings are, not because Terminal tells them
+//! apart.
 //!
 //! The client is the pure-Rust one from `rayforce-rs-ipc`: a TCP connection and the wire format,
-//! with no embedded engine, no C build, and no thread of its own to keep. One fetch is one
-//! blocking request on the blocking pool, bounded by [`TIMEOUT`].
+//! with no embedded engine, no C build, and no thread of its own to keep. One request is one
+//! blocking connection on the blocking pool, bounded by [`TIMEOUT`].
 
-use std::time::Duration;
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
 use rayforce_ipc::{Conn, ConnectOptions, Sym, Value, temporal};
-use serde::Deserialize;
-use tr_core::Bar;
+use tr_core::{Bar, Timeframe};
 
-/// How long one history request may take, connect and handshake included.
+/// How long one request may take, connect and handshake included.
 const TIMEOUT: Duration = Duration::from_secs(5);
 
-/// The RFL function `services/rayforce/history.rfl` installs.
-const FUNCTION: &str = "bar_history_v1";
+/// How long the set of served keys is trusted before the front is asked again.
+const KEYS_TTL: Duration = Duration::from_secs(60);
+
+/// The most listings one `front_listings` call answers.
+const LISTINGS_LIMIT: i64 = 5000;
 
 /// The column names a bar page carries, in the order the request's rows are read.
 const PRICE_COLUMNS: [&str; 5] = ["open", "high", "low", "close", "volume"];
 
 pub struct History {
-    pub key: String,
+    host: String,
     port: u16,
-    series: String,
-}
-
-#[derive(Deserialize)]
-struct Config {
-    rayforce_history: Option<HistoryConfig>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct HistoryConfig {
-    port: u16,
-    chart_key: String,
-    series: String,
+    /// The keys (listing ids and aliases) the front served when last asked, and when.
+    keys: Mutex<Option<(Instant, Arc<HashSet<String>>)>>,
 }
 
 impl History {
+    /// The front named by `data.rayforce` in `prefs.toml`, or none when the preferences name no
+    /// front (the built-in providers then serve every chart).
     pub fn configured() -> anyhow::Result<Option<Self>> {
-        let path = crate::worker::config_dir().join("terminal.toml");
-        let text = match std::fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error).with_context(|| format!("read {}", path.display())),
-        };
-        let config: Config = toml::from_str(&text).with_context(|| format!("parse {}", path.display()))?;
-        let Some(HistoryConfig { port, chart_key: key, series }) = config.rayforce_history else {
-            return Ok(None);
-        };
-        anyhow::ensure!(port != 0, "rayforce_history.port must be nonzero");
-        anyhow::ensure!(!key.trim().is_empty(), "rayforce_history.chart_key is empty");
-        anyhow::ensure!(!series.trim().is_empty() && !series.contains('\0'), "invalid rayforce_history.series");
-        Ok(Some(Self { key, port, series }))
+        let path = crate::worker::config_dir().join("prefs.toml");
+        match crate::prefs::Prefs::load(&path).data.rayforce {
+            Some(address) => Self::at(&address).map(Some),
+            None => Ok(None),
+        }
     }
 
-    pub async fn fetch(&self, end: Option<i64>, limit: usize) -> anyhow::Result<Vec<Bar>> {
-        let (port, series) = (self.port, self.series.clone());
+    fn at(address: &str) -> anyhow::Result<Self> {
+        let (host, port) = address
+            .rsplit_once(':')
+            .with_context(|| format!("data.rayforce {address:?} is not host:port"))?;
+        let port: u16 = port
+            .parse()
+            .ok()
+            .filter(|port| *port != 0)
+            .with_context(|| format!("data.rayforce {address:?} has no valid port"))?;
+        anyhow::ensure!(!host.trim().is_empty(), "data.rayforce {address:?} has no host");
+        Ok(Self { host: host.to_string(), port, keys: Mutex::new(None) })
+    }
+
+    /// Whether the front served `key` when last asked: the cached answer, never a request, for
+    /// the interface thread to decide with. False until the front has been asked once.
+    pub fn knows(&self, key: &str) -> bool {
+        self.keys
+            .lock()
+            .expect("keys lock")
+            .as_ref()
+            .is_some_and(|(_, keys)| keys.contains(key))
+    }
+
+    /// Whether the front serves `key`, a listing (`BFU/BTCUSDT`) or an alias (`BTCUSD Curncy`).
+    ///
+    /// The answer is the front's own list, asked again once a minute. A front that cannot be
+    /// asked keeps what it last said: a key it served stays its, and its charts then report the
+    /// failure rather than quietly showing another source's bars. A front never reached serves
+    /// nothing, so the built-in providers answer until it is.
+    pub async fn serves(&self, key: &str) -> bool {
+        let cached = self.keys.lock().expect("keys lock").clone();
+        if let Some((at, keys)) = &cached {
+            if at.elapsed() < KEYS_TTL {
+                return keys.contains(key);
+            }
+        }
+        let (host, port) = (self.host.clone(), self.port);
+        let asked = tokio::task::spawn_blocking(move || listings(&host, port)).await;
+        match asked.map_err(anyhow::Error::from).and_then(|result| result) {
+            Ok(keys) => {
+                let keys = Arc::new(keys);
+                let serves = keys.contains(key);
+                *self.keys.lock().expect("keys lock") = Some((Instant::now(), keys));
+                serves
+            }
+            Err(error) => {
+                tracing::warn!("Rayforce front {}:{} did not list its listings: {error:#}", self.host, self.port);
+                cached.is_some_and(|(_, keys)| keys.contains(key))
+            }
+        }
+    }
+
+    pub async fn fetch(&self, key: &str, tf: Timeframe, end: Option<i64>, limit: usize) -> anyhow::Result<Vec<Bar>> {
+        let (host, port, key) = (self.host.clone(), self.port, key.to_string());
         // The client is blocking, so it runs on the blocking pool rather than on an async worker.
-        tokio::task::spawn_blocking(move || request(port, &series, end, limit))
+        tokio::task::spawn_blocking(move || request(&host, port, &key, tf, end, limit))
             .await
             .context("Rayforce history task")?
     }
 }
 
-/// One `bar_history_v1` request: build it, connect, send, decode.
+/// The resolution argument: a timespan, or the calendar buckets `'week` and `'month`, which the
+/// service rolls up from days.
+fn resolution(tf: Timeframe) -> Value {
+    match tf {
+        Timeframe::W1 => quoted("week"),
+        Timeframe::MN1 => quoted("month"),
+        fixed => Value::Timespan(fixed.seconds() * 1_000_000_000),
+    }
+}
+
+/// A symbol argument. The server evaluates the request, so a bare symbol would be a name.
+fn quoted(name: &str) -> Value {
+    Value::List(vec![Value::Sym(Sym::intern("quote")), Value::Sym(Sym::intern(name))])
+}
+
+fn connect(host: &str, port: u16) -> anyhow::Result<Conn> {
+    Conn::connect_with(host, port, &ConnectOptions { timeout: TIMEOUT, ..ConnectOptions::default() })
+        .context("Rayforce connect")
+}
+
+/// One `front_history` request: build it, connect, send, decode. `end` is the exclusive upper
+/// bound of the window, so paging older history passes the oldest bar already held.
 ///
 /// The cutoff is converted first: a timestamp the wire cannot carry is a programming error, and
 /// saying so beats dialling a server to find out.
-fn request(port: u16, series: &str, end: Option<i64>, limit: usize) -> anyhow::Result<Vec<Bar>> {
+fn request(host: &str, port: u16, key: &str, tf: Timeframe, end: Option<i64>, limit: usize) -> anyhow::Result<Vec<Bar>> {
     let end = match end {
         Some(ts) => {
             let unix_nanos = ts
@@ -83,21 +148,40 @@ fn request(port: u16, series: &str, end: Option<i64>, limit: usize) -> anyhow::R
         None => Value::Null,
     };
     let request = Value::List(vec![
-        Value::Sym(Sym::intern(FUNCTION)),
-        Value::List(vec![Value::Sym(Sym::intern("quote")), Value::Sym(Sym::intern(series))]),
+        Value::Sym(Sym::intern("front_history")),
+        Value::Str(key.to_string()),
+        resolution(tf),
         end,
         Value::I64(i64::try_from(limit.clamp(1, 5000)).expect("clamped to 5000")),
     ]);
-    let mut conn =
-        Conn::connect_with("127.0.0.1", port, &ConnectOptions { timeout: TIMEOUT, ..ConnectOptions::default() })
-            .context("Rayforce history connect")?;
-    let response = conn.send_sync_timeout(&request, TIMEOUT).context("Rayforce history request")?;
+    let response = connect(host, port)?
+        .send_sync_timeout(&request, TIMEOUT)
+        .with_context(|| format!("Rayforce history for {key}"))?;
     decode(&response)
 }
 
+/// The keys the front serves: every listing id and every alias it has.
+fn listings(host: &str, port: u16) -> anyhow::Result<HashSet<String>> {
+    let request = Value::List(vec![
+        Value::Sym(Sym::intern("front_listings")),
+        Value::Null,
+        Value::I64(LISTINGS_LIMIT),
+    ]);
+    let response = connect(host, port)?
+        .send_sync_timeout(&request, TIMEOUT)
+        .context("Rayforce listings")?;
+    let mut keys = HashSet::new();
+    for name in ["id", "alias"] {
+        match column(&response, name)? {
+            Value::Strs(cells) => keys.extend(cells.iter().filter(|cell| !cell.is_empty()).cloned()),
+            other => anyhow::bail!("Rayforce {name} column is a {}, not strings", other.kind()),
+        }
+    }
+    Ok(keys)
+}
+
 fn decode(response: &Value) -> anyhow::Result<Vec<Bar>> {
-    let page = dict_get(response, "page")?;
-    let bars = dict_get(page, "bars")?;
+    let bars = dict_get(response, "bars")?;
     let ts = timestamps(bars, "ts")?;
     let columns = PRICE_COLUMNS.map(|name| floats(bars, name)).into_iter().collect::<anyhow::Result<Vec<_>>>()?;
     anyhow::ensure!(columns.iter().all(|column| column.len() == ts.len()), "invalid Rayforce bar columns");
@@ -122,7 +206,7 @@ fn decode(response: &Value) -> anyhow::Result<Vec<Bar>> {
     Ok(out)
 }
 
-/// A key of a Rayforce dictionary: the reply carries `page`, whose `bars` is the table.
+/// A key of a Rayforce dictionary: the reply carries `bars`, the table.
 fn dict_get<'a>(value: &'a Value, key: &str) -> anyhow::Result<&'a Value> {
     let Value::Dict(keys, values) = value else {
         anyhow::bail!("Rayforce history reply is a {}, not a dictionary", value.kind());
@@ -167,8 +251,8 @@ mod tests {
 
     use super::*;
 
-    /// A page of two bars, as `history.rfl` answers it: a dict with `page`, whose `bars` is a
-    /// table of timestamps and prices.
+    /// A reply of two bars, as `front_history` answers it: a dict whose `bars` is a table of
+    /// timestamps and prices.
     fn page() -> Value {
         let bars = Value::table([
             ("ts", Value::Timestamps(vec![843_048_000_500_000_000, 843_048_001_500_000_000])),
@@ -180,22 +264,28 @@ mod tests {
         ])
         .expect("bars table");
         Value::Dict(
-            Box::new(Value::Syms(vec![Sym::intern("page"), Sym::intern("cache_hit")])),
-            Box::new(Value::List(vec![
-                Value::Dict(
-                    Box::new(Value::Syms(vec![Sym::intern("bars"), Sym::intern("has_more")])),
-                    Box::new(Value::List(vec![bars, Value::Bool(false)])),
-                ),
-                Value::Bool(false),
-            ])),
+            Box::new(Value::Syms(vec![Sym::intern("listing"), Sym::intern("bars")])),
+            Box::new(Value::List(vec![Value::Str("BFU/BTCUSDT".into()), bars])),
         )
     }
 
+    /// A `front_listings` reply: a BFU perpetual with an alias and a spot listing without one.
+    fn listing_table() -> Value {
+        Value::table([
+            ("id", Value::Strs(vec!["BFU/BTCUSDT".into(), "BIN/BTCUSDT".into()])),
+            ("alias", Value::Strs(vec!["BTCUSD Curncy".into(), String::new()])),
+        ])
+        .expect("listings table")
+    }
+
     /// A server that accepts one connection, checks the handshake, answers one frame with
-    /// [`page`], and hands the request back. Returns the port and the request it was sent.
-    fn serve_one(port: u16) -> std::thread::JoinHandle<Value> {
-        let listener = TcpListener::bind(("127.0.0.1", port)).expect("bind");
-        std::thread::spawn(move || {
+    /// `reply`, and hands the request back. Returns the port it listens on, which the listener
+    /// itself picked: a port found free and released first can be taken by another test before
+    /// it is bound again.
+    fn serve_one(reply: Value) -> (u16, std::thread::JoinHandle<Value>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let handle = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().expect("accept");
             let mut handshake = [0_u8; 2];
             stream.read_exact(&mut handshake).expect("handshake");
@@ -213,10 +303,11 @@ mod tests {
             let request = wire::consume_payload(&payload, &mut at, &header).expect("request");
 
             let mut frame = Vec::new();
-            wire::fill_frame(&mut frame, MsgType::Response, &page()).expect("response");
+            wire::fill_frame(&mut frame, MsgType::Response, &reply).expect("response");
             stream.write_all(&frame).expect("write response");
             request
-        })
+        });
+        (port, handle)
     }
 
     fn free_port() -> u16 {
@@ -236,11 +327,11 @@ mod tests {
         }
     }
 
-    /// Start the real engine on the stub in `services/rayforce/history.stub.rfl`, or `None` when
+    /// Start the real engine on the stub in `services/rayforce/front.stub.rfl`, or `None` when
     /// `rayforce` is not installed: a unit test should not fail a build on a missing server.
     fn stub_server(script: &str) -> Option<(Server, u16)> {
         let port = free_port();
-        let path = std::env::temp_dir().join(format!("tr-history-stub-{}.rfl", std::process::id()));
+        let path = std::env::temp_dir().join(format!("tr-front-stub-{}.rfl", std::process::id()));
         std::fs::write(&path, script).expect("write the stub script");
         let child = std::process::Command::new("rayforce")
             .arg("-p")
@@ -261,17 +352,22 @@ mod tests {
         None
     }
 
-    /// Against a real engine, running the script the service runs in miniature. The stub checks
-    /// the arguments it is handed, so a decoded page proves both ends: the request is the shape
-    /// `bar_history_v1` expects, and the reply is what the engine's own serializer writes.
+    /// Against a real engine, running the stub of the front. The stub checks the arguments it is
+    /// handed, so a decoded answer proves both ends: the requests are the shapes the front
+    /// expects, and the replies are what the engine's own serializer writes.
     #[test]
     fn a_real_server_answers_the_format_the_service_defines() {
-        const SCRIPT: &str = include_str!("../../services/rayforce/history.stub.rfl");
+        const SCRIPT: &str = include_str!("../../services/rayforce/front.stub.rfl");
         let Some((_server, port)) = stub_server(SCRIPT) else {
             eprintln!("skipping the Rayforce integration test: rayforce is not on PATH");
             return;
         };
-        let bars = request(port, "coinlake_bfu_btcusdt_1h", None, 500).expect("fetch");
+        let keys = listings("127.0.0.1", port).expect("listings");
+        assert_eq!(
+            keys,
+            HashSet::from(["BFU/BTCUSDT".to_string(), "BIN/BTCUSDT".to_string(), "BTCUSD Curncy".to_string()])
+        );
+        let bars = request("127.0.0.1", port, "BTCUSD Curncy", Timeframe::H1, None, 500).expect("fetch");
         assert_eq!(bars.len(), 2);
         assert_eq!(bars[0].ts, 1_789_732_800);
         assert_eq!(
@@ -282,12 +378,41 @@ mod tests {
         assert_eq!(bars[1].close, 83_700.0);
     }
 
+    /// Against a running front holding BFU BTCUSDT, named by `TERMINAL_FRONT_PORT`: it lists the
+    /// listing, every timeframe answers ascending bars on its own boundaries, and scrolling back
+    /// with the oldest bar held as `end` neither repeats nor skips one. Skipped without the
+    /// variable.
+    #[test]
+    fn a_running_front_answers_every_timeframe() {
+        let Some(port) = std::env::var("TERMINAL_FRONT_PORT").ok().and_then(|p| p.parse::<u16>().ok()) else {
+            eprintln!("skipping: set TERMINAL_FRONT_PORT to a front holding BFU/BTCUSDT");
+            return;
+        };
+        let keys = listings("127.0.0.1", port).expect("listings");
+        assert!(keys.contains("BFU/BTCUSDT"), "{keys:?}");
+        for tf in Timeframe::ALL {
+            let bars = request("127.0.0.1", port, "BFU/BTCUSDT", tf, None, 5).unwrap_or_else(|e| panic!("{tf}: {e:#}"));
+            assert_eq!(bars.len(), 5, "{tf}");
+            assert!(bars.windows(2).all(|w| w[0].ts < w[1].ts), "{tf}: not ascending");
+            assert!(bars.iter().all(|b| b.low <= b.open.min(b.close) && b.high >= b.open.max(b.close)), "{tf}");
+            if tf.seconds() <= 86_400 {
+                assert!(bars.iter().all(|b| b.ts % tf.seconds() == 0), "{tf}: bars off their boundary");
+            }
+        }
+        // A listing the front does not know is refused, never answered with invented bars.
+        assert!(request("127.0.0.1", port, "NOSUCH/LISTING", Timeframe::H1, None, 5).is_err());
+        // Scrollback over hours: contiguous pages, since BTCUSDT trades every hour.
+        let newest = request("127.0.0.1", port, "BFU/BTCUSDT", Timeframe::H1, None, 24).expect("newest");
+        let older = request("127.0.0.1", port, "BFU/BTCUSDT", Timeframe::H1, Some(newest[0].ts), 24).expect("older");
+        assert_eq!(older.len(), 24);
+        assert_eq!(older[23].ts, newest[0].ts - 3600, "the page before starts where the newest begins");
+    }
+
     #[tokio::test]
     async fn a_page_of_bars_is_decoded() {
-        let port = free_port();
-        let server = serve_one(port);
-        let history = History { key: "BTCUSD Curncy".into(), port, series: "coinlake_bfu_btcusdt_1h".into() };
-        let bars = history.fetch(None, 500).await.expect("fetch");
+        let (port, server) = serve_one(page());
+        let history = History::at(&format!("127.0.0.1:{port}")).expect("address");
+        let bars = history.fetch("BTCUSD Curncy", Timeframe::H1, None, 500).await.expect("fetch");
         assert_eq!(bars.len(), 2);
         assert_eq!(bars[0].ts, 1_789_732_800);
         assert_eq!(
@@ -299,42 +424,48 @@ mod tests {
 
         let request = server.join().expect("server");
         let Value::List(items) = request else { panic!("request is a {}", request.kind()) };
-        assert_eq!(items[0], Value::Sym(Sym::intern("bar_history_v1")));
-        assert_eq!(
-            items[1],
-            Value::List(vec![Value::Sym(Sym::intern("quote")), Value::Sym(Sym::intern("coinlake_bfu_btcusdt_1h"))])
-        );
-        assert_eq!(items[2], Value::Null);
-        assert_eq!(items[3], Value::I64(500));
+        assert_eq!(items[0], Value::Sym(Sym::intern("front_history")));
+        assert_eq!(items[1], Value::Str("BTCUSD Curncy".into()), "the chart's own key goes to the front");
+        assert_eq!(items[2], Value::Timespan(3_600_000_000_000));
+        assert_eq!(items[3], Value::Null);
+        assert_eq!(items[4], Value::I64(500));
     }
 
     #[test]
     fn paging_sends_the_cutoff_as_a_rayforce_timestamp() {
-        let port = free_port();
-        let server = serve_one(port);
-        let bars = request(port, "coinlake_bfu_btcusdt_1h", Some(1_789_732_800), 10).expect("fetch");
+        let (port, server) = serve_one(page());
+        let bars = request("127.0.0.1", port, "BFU/BTCUSDT", Timeframe::D1, Some(1_789_732_800), 10).expect("fetch");
         assert_eq!(bars.len(), 2);
         let request = server.join().expect("server");
         let Value::List(items) = request else { panic!("not a list") };
+        assert_eq!(items[1], Value::Str("BFU/BTCUSDT".into()));
+        assert_eq!(items[2], Value::Timespan(86_400_000_000_000));
         // 2026-09-18T12:00:00Z is 843048000000000000 nanoseconds after 2000-01-01.
-        assert_eq!(items[2], Value::Timestamp(843_048_000_000_000_000));
-        assert_eq!(items[3], Value::I64(10));
+        assert_eq!(items[3], Value::Timestamp(843_048_000_000_000_000));
+        assert_eq!(items[4], Value::I64(10));
+    }
+
+    #[test]
+    fn calendar_timeframes_ask_for_buckets_not_widths() {
+        assert_eq!(resolution(Timeframe::W1), quoted("week"));
+        assert_eq!(resolution(Timeframe::MN1), quoted("month"));
+        assert_eq!(resolution(Timeframe::M1), Value::Timespan(60_000_000_000));
     }
 
     #[test]
     fn an_unrepresentable_cutoff_is_refused_before_connecting() {
-        let error = request(1, "series", Some(i64::MAX), 10).unwrap_err();
+        let error = request("127.0.0.1", 1, "BFU/BTCUSDT", Timeframe::H1, Some(i64::MAX), 10).unwrap_err();
         assert!(error.to_string().contains("outside the Rayforce range"), "{error}");
     }
 
     #[test]
-    fn a_reply_without_a_page_is_reported() {
+    fn a_reply_without_bars_is_reported() {
         let error = decode(&Value::Dict(
             Box::new(Value::Syms(vec![Sym::intern("other")])),
             Box::new(Value::List(vec![Value::Bool(true)])),
         ))
         .unwrap_err();
-        assert_eq!(error.to_string(), "missing history page");
+        assert_eq!(error.to_string(), "missing history bars");
     }
 
     #[test]
@@ -349,13 +480,61 @@ mod tests {
         ])
         .expect("table");
         let response = Value::Dict(
-            Box::new(Value::Syms(vec![Sym::intern("page")])),
-            Box::new(Value::List(vec![Value::Dict(
-                Box::new(Value::Syms(vec![Sym::intern("bars")])),
-                Box::new(Value::List(vec![bars])),
-            )])),
+            Box::new(Value::Syms(vec![Sym::intern("bars")])),
+            Box::new(Value::List(vec![bars])),
         );
         let error = decode(&response).unwrap_err();
         assert_eq!(error.to_string(), "invalid Rayforce bar");
+    }
+
+    #[test]
+    fn the_address_is_a_host_and_a_port() {
+        let history = History::at("10.0.0.6:5017").expect("address");
+        assert_eq!((history.host.as_str(), history.port), ("10.0.0.6", 5017));
+        for bad in ["nonsense", "127.0.0.1:0", "127.0.0.1:99999", ":5017", "127.0.0.1:"] {
+            assert!(History::at(bad).is_err(), "{bad}");
+        }
+    }
+
+    /// The front's listings are what a chart is checked against: ids and aliases, none of the
+    /// empty aliases, and a key it does not list is not served, from the cache, without asking
+    /// again within the minute.
+    #[tokio::test]
+    async fn the_served_keys_are_the_fronts_listings() {
+        let (port, server) = serve_one(listing_table());
+        let history = History::at(&format!("127.0.0.1:{port}")).expect("address");
+        assert!(history.serves("BTCUSD Curncy").await);
+        assert!(history.serves("BIN/BTCUSDT").await, "a listing is served under its id as well");
+        assert!(!history.serves("AAPL US Equity").await);
+        assert!(!history.serves("").await, "an empty alias is no key");
+        // One connection served all four: the listener is gone after the first.
+        let request = server.join().expect("server");
+        let Value::List(items) = request else { panic!("not a list") };
+        assert_eq!(items[0], Value::Sym(Sym::intern("front_listings")));
+        assert_eq!(items[1], Value::Null);
+        assert_eq!(items[2], Value::I64(5000));
+    }
+
+    #[tokio::test]
+    async fn a_front_never_reached_serves_nothing() {
+        let history = History::at(&format!("127.0.0.1:{}", free_port())).expect("address");
+        assert!(!history.serves("BTCUSD Curncy").await);
+    }
+
+    /// A front that goes away keeps its served keys, so its charts say it is unreachable instead
+    /// of showing another source's bars under the same name.
+    #[tokio::test]
+    async fn a_front_that_goes_away_keeps_the_keys_it_served() {
+        let (port, server) = serve_one(listing_table());
+        let history = History::at(&format!("127.0.0.1:{port}")).expect("address");
+        assert!(history.serves("BTCUSD Curncy").await);
+        server.join().expect("server");
+        // Age the cache past its time to live, as a minute without a chart would.
+        let mut keys = history.keys.lock().expect("keys lock");
+        let (_, served) = keys.clone().expect("keys");
+        *keys = Some((Instant::now() - KEYS_TTL - Duration::from_secs(1), served));
+        drop(keys);
+        assert!(history.serves("BTCUSD Curncy").await, "the stale answer stands when the front is away");
+        assert!(!history.serves("AAPL US Equity").await);
     }
 }

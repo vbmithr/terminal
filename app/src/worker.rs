@@ -217,7 +217,9 @@ pub enum Response {
 pub struct Worker {
     tx: tokio::sync::mpsc::UnboundedSender<Request>,
     pub rx: mpsc::Receiver<Response>,
-    chart_history_key: Option<String>,
+    /// The Rayforce front, for the interface thread's questions about what it serves.
+    #[cfg(all(feature = "rayforce-history", not(target_arch = "wasm32")))]
+    rayforce: Option<Arc<crate::rayforce_history::History>>,
     #[cfg(not(target_arch = "wasm32"))]
     _rt: tokio::runtime::Runtime,
 }
@@ -228,7 +230,7 @@ type SeriesMap = HashMap<PaneId, (u64, Arc<Vec<Bar>>)>;
 struct Shared {
     provider: Provider,
     #[cfg(all(feature = "rayforce-history", not(target_arch = "wasm32")))]
-    rayforce: Option<crate::rayforce_history::History>,
+    rayforce: Option<Arc<crate::rayforce_history::History>>,
     /// Authoritative bars per chart pane (history, paging and live ticks all merge here),
     /// tagged with the pane's load generation.
     series: std::sync::Mutex<SeriesMap>,
@@ -242,9 +244,13 @@ struct Shared {
 }
 
 impl Shared {
-    fn rayforce_chart(&self, symbol: &str) -> bool {
+    /// Whether the Rayforce front serves this chart's key. Its charts take no simulated live feed.
+    async fn rayforce_chart(&self, symbol: &str) -> bool {
         #[cfg(all(feature = "rayforce-history", not(target_arch = "wasm32")))]
-        return self.rayforce.as_ref().is_some_and(|history| history.key == symbol);
+        return match &self.rayforce {
+            Some(history) => history.serves(symbol).await,
+            None => false,
+        };
         #[cfg(not(all(feature = "rayforce-history", not(target_arch = "wasm32"))))]
         {
             let _ = symbol;
@@ -260,9 +266,10 @@ impl Shared {
         limit: usize,
     ) -> anyhow::Result<Vec<Bar>> {
         #[cfg(all(feature = "rayforce-history", not(target_arch = "wasm32")))]
-        if let Some(history) = self.rayforce.as_ref().filter(|history| history.key == symbol) {
-            anyhow::ensure!(tf == Timeframe::H1, "Rayforce chart history currently supports 1H");
-            return history.fetch(end, limit).await;
+        if let Some(history) = &self.rayforce {
+            if history.serves(symbol).await {
+                return history.fetch(symbol, tf, end, limit).await;
+            }
         }
         self.provider.history(symbol, tf, end, limit).await
     }
@@ -351,16 +358,22 @@ impl Worker {
             series: Default::default(),
             sources: Default::default(),
             #[cfg(feature = "rayforce-history")]
-            rayforce: crate::rayforce_history::History::configured()?,
+            rayforce: crate::rayforce_history::History::configured()?.map(Arc::new),
             db: Mutex::new(db),
             out,
             ctx,
         });
 
+        // Ask the front what it serves now, so the interface can tell a perp from a missing one
+        // before the first chart does.
         #[cfg(feature = "rayforce-history")]
-        let chart_history_key = shared.rayforce.as_ref().map(|history| history.key.clone());
-        #[cfg(not(feature = "rayforce-history"))]
-        let chart_history_key = None;
+        let rayforce = shared.rayforce.clone();
+        #[cfg(feature = "rayforce-history")]
+        if let Some(history) = rayforce.clone() {
+            rt.spawn(async move {
+                history.serves("").await;
+            });
+        }
 
         // Request dispatcher: every request runs as its own task.
         let s = shared.clone();
@@ -391,7 +404,13 @@ impl Worker {
                 }
             });
         }
-        Ok(Self { tx, rx, chart_history_key, _rt: rt })
+        Ok(Self {
+            tx,
+            rx,
+            #[cfg(feature = "rayforce-history")]
+            rayforce,
+            _rt: rt,
+        })
     }
 
     /// The browser worker: tasks on the page's event loop, an empty Congress store.
@@ -413,11 +432,18 @@ impl Worker {
                 rt::spawn(async move { handle(&s, req).await });
             }
         });
-        Ok(Self { tx, rx, chart_history_key: None })
+        Ok(Self { tx, rx })
     }
 
+    /// Whether the Rayforce front served this key when last asked (never a request).
     pub fn has_chart_history(&self, symbol: &str) -> bool {
-        self.chart_history_key.as_deref() == Some(symbol)
+        #[cfg(all(feature = "rayforce-history", not(target_arch = "wasm32")))]
+        return self.rayforce.as_ref().is_some_and(|history| history.knows(symbol));
+        #[cfg(not(all(feature = "rayforce-history", not(target_arch = "wasm32"))))]
+        {
+            let _ = symbol;
+            false
+        }
     }
 
     pub fn send(&self, req: Request) {
@@ -771,7 +797,7 @@ async fn loaded(
         full: true,
         live: false,
     });
-    if !s.rayforce_chart(&symbol) {
+    if !s.rayforce_chart(&symbol).await {
         start_live(s.clone(), pane, generation, symbol, tf, limit);
     }
 }

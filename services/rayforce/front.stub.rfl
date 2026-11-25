@@ -1,0 +1,40 @@
+;; A stand-in for the front process (ocaml/src/rftp/rfl/front.rfl in deepmarker/dm): fixed
+;; answers, no data, so a test can check both ends of the request against a real engine. The
+;; desktop's history client includes this file in its tests (app/src/rayforce_history.rs).
+;;
+;;   rayforce -p 5017 front.stub.rfl
+;;
+;; It checks the arguments it is handed, so a reply proves the caller sent the shape the front
+;; expects: front_listings query limit, and front_history listing resolution end limit.
+(.ipc.transport 'tcp)
+(set front_listings
+  (fn [query limit_]
+    (do
+      (if (nil? query) null (raise "unexpected query"))
+      (if (!= limit_ 5000) (raise "unexpected limit") null)
+      (table [id venue symbol alias first_bar last_bar]
+        (list (list "BFU/BTCUSDT" "BIN/BTCUSDT")
+              (as 'SYM (list 'BFU 'BIN))
+              (as 'SYM (list 'BTCUSDT 'BTCUSDT))
+              (list "BTCUSD Curncy" "")
+              (as 'TIMESTAMP (list 0 0))
+              (as 'TIMESTAMP (list 843048001500000000 843048001500000000)))))))
+(set front_history
+  (fn [listing res end_ limit_]
+    (do
+      (if (== listing "BTCUSD Curncy") null (raise "unexpected listing"))
+      (if (== res 0D01:00:00) null (raise "unexpected resolution"))
+      (if (nil? end_) null (raise "unexpected end"))
+      (if (!= limit_ 500) (raise "unexpected limit") null)
+      (set bars
+        (table [ts open high low close volume n]
+          (list
+            (as 'TIMESTAMP (list 843048000500000000 843048001500000000))
+            (as 'F64 (list 83500.0 83600.0))
+            (as 'F64 (list 83700.0 83800.0))
+            (as 'F64 (list 83400.0 83500.0))
+            (as 'F64 (list 83600.0 83700.0))
+            (as 'F64 (list 1.5 2.5))
+            (as 'I64 (list 1 1)))))
+      (dict [listing resolution coverage_start coverage_end truncated_before bars]
+        (list "BFU/BTCUSDT" res null null null bars)))))

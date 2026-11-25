@@ -1,6 +1,0 @@
-{coinlake: {
-  upstream: "127.0.0.1:5016"
-  venue: 'BFU
-  symbol: 'BTCUSDT
-  series: 'coinlake_bfu_btcusdt_1h
-}}

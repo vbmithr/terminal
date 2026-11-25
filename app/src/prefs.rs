@@ -628,6 +628,16 @@ impl Keymap {
 
 pub const PREFS_VERSION: u32 = 3;
 
+/// Where Terminal's data comes from.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DataPrefs {
+    /// `host:port` of the Rayforce front process, the one address Terminal needs: which listings
+    /// exist and what they cover come from it. None keeps the built-in providers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rayforce: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Prefs {
@@ -637,6 +647,7 @@ pub struct Prefs {
     pub appearance: Appearance,
     pub hotkeys: Keymap,
     pub panels: PanelDefaults,
+    pub data: DataPrefs,
     /// A custom theme built from v2 appearance overrides, for the app to save.
     #[serde(skip)]
     pub migrated_theme: Option<crate::themes::Theme>,
@@ -649,6 +660,7 @@ impl Default for Prefs {
             appearance: Appearance::default(),
             hotkeys: Keymap::default(),
             panels: PanelDefaults::default(),
+            data: DataPrefs::default(),
             migrated_theme: None,
         }
     }
@@ -785,6 +797,18 @@ mod tests {
         assert!(restored.chord(Action::Magnet).is_some());
         assert_eq!(Action::Layout9.layout_slot(), Some(8));
         assert_eq!(Action::Help.layout_slot(), None);
+    }
+
+    /// The data endpoint is the app's to keep: it survives a save, and a file without it is
+    /// the built-in providers.
+    #[test]
+    fn the_data_endpoint_survives_a_save() {
+        assert_eq!(Prefs::default().data.rayforce, None);
+        assert!(!toml::to_string_pretty(&Prefs::default()).unwrap().contains("rayforce"));
+        let p: Prefs = toml::from_str("[data]\nrayforce = \"127.0.0.1:5017\"\n").unwrap();
+        assert_eq!(p.data.rayforce.as_deref(), Some("127.0.0.1:5017"));
+        let back: Prefs = toml::from_str(&toml::to_string_pretty(&p).unwrap()).unwrap();
+        assert_eq!(back.data, p.data);
     }
 
     #[test]
