@@ -1,7 +1,7 @@
 //! Market data for the browser build.
 //!
 //! A page can only read sources that allow cross-origin requests. Binance and Coinbase do,
-//! so crypto is live: REST history, quotes and order books, and websocket bars. Yahoo,
+//! so crypto is live: REST history, quotes and order books. Yahoo,
 //! Treasury.gov, Alpaca and CoinDesk do not, so every other asset class comes from the
 //! sample generator. Headlines, network search and HIP-3 market data are unavailable.
 //!
@@ -14,7 +14,7 @@ use tr_core::{AssetClass, Bar, Timeframe};
 
 use crate::crypto::CryptoProvider;
 use crate::sample::SampleProvider;
-use crate::{LiveFeed, MarketData, OrderBook, Quote, YieldCurves, is_perp, perp_unsupported, security};
+use crate::{MarketData, OrderBook, Quote, YieldCurves, is_perp, perp_unsupported, security};
 
 pub struct WebMarkets {
     crypto: CryptoProvider,
@@ -61,10 +61,6 @@ impl MarketData for WebMarkets {
             }
         }
         Ok(out)
-    }
-
-    fn live(&self, symbol: &str, tf: Timeframe) -> Option<LiveFeed> {
-        is_crypto(symbol).then(|| CryptoProvider::live(&security(symbol), tf))
     }
 
     async fn order_book(&self, symbol: &str, depth: usize) -> Result<OrderBook> {

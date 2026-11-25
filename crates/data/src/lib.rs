@@ -5,7 +5,7 @@
 //! - `TR_PROVIDER=sample` forces deterministic sample data (fully offline, with simulated
 //!   live ticks).
 //! - Otherwise [`markets::Markets`] routes each asset class to a free source: Binance public
-//!   REST/websocket (Coinbase as fallback) for crypto, Treasury.gov (FRED fallback) for US
+//!   REST (Coinbase as fallback) for crypto, Treasury.gov (FRED fallback) for US
 //!   Treasury yields, Yahoo Finance for FX, indices, futures, ETFs and stocks, or Alpaca for
 //!   US stocks/ETFs when `APCA_API_KEY_ID` + `APCA_API_SECRET_KEY` are set.
 //!
@@ -13,8 +13,11 @@
 //! unreachable, so the terminal always has something to draw.
 //!
 //! The browser build (`wasm32`) can only reach sources that allow cross-origin requests:
-//! [`for_browser`] serves live crypto through [`web::WebMarkets`] and sample data for the
-//! rest.
+//! [`for_browser`] serves crypto market data through [`web::WebMarkets`] and sample data for
+//! the rest.
+//!
+//! Live ticks will come over IPC from the Rayforce service, not from these HTTP sources: only
+//! the offline sample provider simulates them ([`MarketData::live`]).
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod alpaca;
@@ -27,8 +30,6 @@ pub mod sample;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod treasury;
 pub mod web;
-/// The websocket client the providers use (the app's Hyperliquid user stream uses it too).
-pub mod ws;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod yahoo;
 
@@ -240,7 +241,8 @@ pub trait MarketData: Send + Sync {
         Ok(out)
     }
 
-    /// Stream live updates of the current bar, if the source supports it.
+    /// Stream live updates of the current bar, if the source simulates them. The network
+    /// sources return `None`: the app will take live ticks from the Rayforce IPC feed instead.
     fn live(&self, _symbol: &str, _tf: Timeframe) -> Option<LiveFeed> {
         None
     }
@@ -347,10 +349,6 @@ impl<P: MarketData> MarketData for Fallback<P> {
         }
     }
 
-    fn live(&self, symbol: &str, tf: Timeframe) -> Option<LiveFeed> {
-        self.primary.live(symbol, tf)
-    }
-
     async fn search(&self, query: &str) -> Result<Vec<SearchHit>> {
         self.primary.search(query).await
     }
@@ -411,7 +409,7 @@ pub fn perp_unsupported(symbol: &str) -> anyhow::Error {
 /// Build the provider described in the crate docs from environment variables.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn from_env() -> Provider {
-    // reqwest and the websocket client both use rustls; pin one crypto provider.
+    // reqwest uses rustls; pin one crypto provider.
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let var = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
     if var("TR_PROVIDER").is_some_and(|p| p.eq_ignore_ascii_case("sample")) {

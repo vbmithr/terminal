@@ -19,7 +19,6 @@ async fn yahoo_history_and_paging() {
 }
 
 mod markets {
-    use std::time::Duration;
     use tr_core::Timeframe;
     use tr_data::MarketData;
     use tr_data::markets::Markets;
@@ -59,7 +58,7 @@ mod markets {
 
     #[tokio::test]
     #[ignore = "network"]
-    async fn mixed_quotes_curve_search_and_live() {
+    async fn mixed_quotes_curve_and_search() {
         let m = m();
         let keys: Vec<String> =
             ["BTCUSD Curncy", "EURUSD Curncy", "US10Y Govt", "CL1 Comdty", "SPX Index", "AAPL US Equity"]
@@ -74,9 +73,6 @@ mod markets {
         assert!(c.current.points.len() >= 10 && c.year_ago.is_some());
         let hits = m.search("bitcoin").await.unwrap();
         assert!(hits.iter().any(|h| h.key == "BTCUSD Curncy"), "{hits:?}");
-        let mut feed = m.live("BTCUSD Curncy", Timeframe::M1).unwrap();
-        let bar = tokio::time::timeout(Duration::from_secs(20), feed.recv()).await.expect("live tick").unwrap();
-        assert!(bar.close > 1000.0);
     }
 
     #[tokio::test]

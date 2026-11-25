@@ -1,22 +1,18 @@
-//! Crypto market data from free public endpoints: Binance spot REST and websocket kline
-//! streams (via the public market-data mirror, then the main API), with Coinbase Exchange
-//! REST candles and its websocket ticker channel as fallback.
+//! Crypto market data from free public REST endpoints: Binance spot klines and tickers (via
+//! the public market-data mirror, then the main API), with Coinbase Exchange candles, stats and
+//! order books as fallback.
 
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::DateTime;
 use serde_json::Value;
-use tokio::sync::mpsc;
 use tr_core::{Bar, Security, Timeframe, catalog};
 
-use crate::ws::Socket;
-use crate::{LiveFeed, Quote, rt};
+use crate::Quote;
 
 const BINANCE_REST: [&str; 2] = ["https://data-api.binance.vision", "https://api.binance.com"];
-const BINANCE_WS: [&str; 2] = ["wss://data-stream.binance.vision/ws", "wss://stream.binance.com:9443/ws"];
 const COINBASE_REST: &str = "https://api.exchange.coinbase.com";
-const COINBASE_WS: &str = "wss://ws-feed.exchange.coinbase.com";
 
 /// Binance spot symbol for a crypto security (`BTCUSD` -> `BTCUSDT`).
 pub fn binance_symbol(sec: &Security) -> String {
@@ -90,13 +86,6 @@ pub fn parse_binance_24hr(json: &str) -> Result<Vec<(String, f64, f64)>> {
         .collect())
 }
 
-/// Parse a websocket `kline` event into the current bar.
-pub fn parse_binance_ws(text: &str) -> Option<Bar> {
-    let v: Value = serde_json::from_str(text).ok()?;
-    let k = v.get("k")?;
-    Some(Bar::new(k["t"].as_i64()? / 1000, num(&k["o"])?, num(&k["h"])?, num(&k["l"])?, num(&k["c"])?, num(&k["v"])?))
-}
-
 /// Parse Coinbase `/products/{id}/candles`: `[time, low, high, open, close, volume]`,
 /// newest first. Returned ascending.
 pub fn parse_coinbase_candles(json: &str) -> Result<Vec<Bar>> {
@@ -112,16 +101,6 @@ pub fn parse_coinbase_candles(json: &str) -> Result<Vec<Bar>> {
 pub fn parse_coinbase_stats(json: &str) -> Result<(f64, f64)> {
     let v: Value = serde_json::from_str(json).context("parsing Coinbase stats")?;
     Ok((num(&v["last"]).ok_or_else(|| anyhow!("no last"))?, num(&v["open"]).ok_or_else(|| anyhow!("no open"))?))
-}
-
-/// Parse a Coinbase websocket `ticker` message: `(unix_secs, price, size)`.
-pub fn parse_coinbase_ws(text: &str) -> Option<(i64, f64, f64)> {
-    let v: Value = serde_json::from_str(text).ok()?;
-    if v["type"] != "ticker" {
-        return None;
-    }
-    let ts = DateTime::parse_from_rfc3339(v["time"].as_str()?).ok()?.timestamp();
-    Some((ts, num(&v["price"])?, num(&v["last_size"]).unwrap_or(0.0)))
 }
 
 /// Coinbase granularity used to build `tf` bars, and whether resampling is needed.
@@ -368,71 +347,6 @@ impl CryptoProvider {
         }
         Ok(out)
     }
-
-    /// Live bars over websocket, reconnecting with backoff and rotating endpoints.
-    pub fn live(sec: &Security, tf: Timeframe) -> LiveFeed {
-        let (tx, rx) = mpsc::channel(256);
-        let stream = format!("{}@kline_{}", binance_symbol(sec).to_ascii_lowercase(), binance_interval(tf));
-        let product = coinbase_product(sec);
-        rt::spawn(async move {
-            let mut backoff = 1;
-            let mut attempt = 0usize;
-            while !tx.is_closed() {
-                let res = match attempt % 3 {
-                    i @ (0 | 1) => binance_ws(&format!("{}/{stream}", BINANCE_WS[i]), &tx).await,
-                    _ => coinbase_ws(&product, tf, &tx).await,
-                };
-                if tx.is_closed() {
-                    break;
-                }
-                if let Err(e) = res {
-                    tracing::debug!("live feed {stream}: {e:#}");
-                }
-                attempt += 1;
-                rt::sleep(Duration::from_secs(backoff)).await;
-                backoff = (backoff * 2).min(30);
-            }
-        });
-        rx
-    }
-}
-
-async fn binance_ws(url: &str, tx: &mpsc::Sender<Bar>) -> Result<()> {
-    let mut ws = Socket::connect(url).await.context("binance websocket")?;
-    while let Some(text) = ws.next().await {
-        if let Some(bar) = parse_binance_ws(&text?)
-            && tx.send(bar).await.is_err()
-        {
-            return Ok(());
-        }
-    }
-    bail!("binance websocket closed")
-}
-
-async fn coinbase_ws(product: &str, tf: Timeframe, tx: &mpsc::Sender<Bar>) -> Result<()> {
-    let mut ws = Socket::connect(COINBASE_WS).await.context("coinbase websocket")?;
-    let sub = serde_json::json!({"type": "subscribe", "product_ids": [product], "channels": ["ticker"]});
-    ws.send(sub.to_string()).await?;
-    // Aggregate ticks into the current bar; the chart merges partial bars into history.
-    let mut bar: Option<Bar> = None;
-    while let Some(text) = ws.next().await {
-        let Some((ts, px, size)) = parse_coinbase_ws(&text?) else { continue };
-        let bucket = tf.bucket_start(ts);
-        let b = match bar.as_mut() {
-            Some(b) if b.ts == bucket => {
-                b.high = b.high.max(px);
-                b.low = b.low.min(px);
-                b.close = px;
-                b.volume += size;
-                *b
-            }
-            _ => *bar.insert(Bar::new(bucket, px, px, px, px, size)),
-        };
-        if tx.send(b).await.is_err() {
-            return Ok(());
-        }
-    }
-    bail!("coinbase websocket closed")
 }
 
 #[cfg(test)]
@@ -480,10 +394,6 @@ mod tests {
         assert_eq!(t.len(), 2);
         assert_eq!(t[0].0, "BTCUSDT");
         assert!(t[0].1 > 0.0 && t[0].2 > 0.0);
-        let k = parse_binance_ws(&fix("binance_ws_kline.json")).unwrap();
-        assert_eq!(k.ts, 1_791_778_980);
-        assert_eq!(k.close, 83592.01);
-        assert!(parse_binance_ws("{\"result\":null}").is_none());
     }
 
     #[test]
@@ -494,10 +404,5 @@ mod tests {
         assert!(bars.iter().all(|b| b.low <= b.open && b.high >= b.open));
         let (last, open) = parse_coinbase_stats(&fix("coinbase_stats.json")).unwrap();
         assert_eq!((last, open), (2543.56, 2504.69));
-        let (ts, px, size) = parse_coinbase_ws(&fix("coinbase_ws_ticker.json")).unwrap();
-        assert_eq!(px, 83601.17);
-        assert_eq!(size, 0.0012);
-        assert_eq!(ts, 1_791_777_838);
-        assert!(parse_coinbase_ws("{\"type\":\"subscriptions\"}").is_none());
     }
 }

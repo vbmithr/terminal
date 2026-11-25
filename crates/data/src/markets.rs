@@ -1,13 +1,14 @@
 //! Routes market keys to the free source for each asset class.
 //!
-//! | class | history | quotes | live |
-//! |---|---|---|---|
-//! | Crypto | Binance klines (Coinbase fallback) | Binance 24h ticker | Binance kline websocket (Coinbase ticker fallback) |
-//! | Govt | Treasury.gov daily curve (FRED fallback); Yahoo `^TNX` etc. intraday | Treasury.gov | — |
-//! | Equity/ETF | Alpaca if keyed, else Yahoo | Yahoo spark | — |
-//! | FX/Index/Comdty | Yahoo (`EURUSD=X`, `^GSPC`, `CL=F`) | Yahoo spark | — |
-//! | HIP-3 perps (`xyz:AAPL`) | — | — | — |
+//! | class | history | quotes |
+//! |---|---|---|
+//! | Crypto | Binance klines (Coinbase fallback) | Binance 24h ticker |
+//! | Govt | Treasury.gov daily curve (FRED fallback); Yahoo `^TNX` etc. intraday | Treasury.gov |
+//! | Equity/ETF | Alpaca if keyed, else Yahoo | Yahoo spark |
+//! | FX/Index/Comdty | Yahoo (`EURUSD=X`, `^GSPC`, `CL=F`) | Yahoo spark |
+//! | HIP-3 perps (`xyz:AAPL`) | — | — |
 //!
+//! No source streams: live ticks will arrive over IPC from the Rayforce service.
 //! HIP-3 perps have no built-in provider.
 
 use anyhow::{Result, anyhow, bail};
@@ -18,9 +19,7 @@ use crate::alpaca::AlpacaProvider;
 use crate::crypto::CryptoProvider;
 use crate::treasury::TreasuryProvider;
 use crate::yahoo::{YahooProvider, yahoo_symbol};
-use crate::{
-    LiveFeed, MarketData, NewsItem, OptionChain, OrderBook, Quote, SearchHit, YieldCurves, perp_unsupported, security,
-};
+use crate::{MarketData, NewsItem, OptionChain, OrderBook, Quote, SearchHit, YieldCurves, perp_unsupported, security};
 
 pub struct Markets {
     yahoo: YahooProvider,
@@ -114,11 +113,6 @@ impl MarketData for Markets {
             return Err(anyhow!(errors.join("; ")));
         }
         Ok(out)
-    }
-
-    fn live(&self, symbol: &str, tf: Timeframe) -> Option<LiveFeed> {
-        let sec = security(symbol);
-        (sec.class == AssetClass::Crypto).then(|| CryptoProvider::live(&sec, tf))
     }
 
     async fn search(&self, query: &str) -> Result<Vec<SearchHit>> {

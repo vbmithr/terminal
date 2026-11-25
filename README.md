@@ -49,8 +49,9 @@ gets the native title bar with traffic lights, window vibrancy behind the sideba
   ↑/↓, Tab, Enter; history with ↑/↓. `SECF gold cmdty` opens a full search panel.
 - **Charts** — GPU-rendered candles, OHLC bars, line and area; 1m, 5m, 15m, 30m, 1H, 4H, 1D, 1W,
   1M plus quick ranges (1D … ALL); volume; 151 indicators; `CMP <SYM>` compare; log scale;
-  crosshair with OHLC legend; smooth pan and zoom over a million bars. Live crypto bars from the
-  Binance websocket (Coinbase fallback).
+  crosshair with OHLC legend; smooth pan and zoom over a million bars. Chart history comes from
+  the configured Rayforce service; live ticks will arrive over the same IPC feed (the offline
+  sample provider simulates them today).
 - **Indicators** — 151 built-in studies: 23 moving averages (SMA, EMA, WMA, Hull, DEMA/TEMA, KAMA,
   ALMA, T3, McGinley, VIDYA, FRAMA, MAMA/FAMA, Ehlers filters, GMMA…), 8 bands and channels
   (Bollinger, Keltner, Donchian, STARC, standard-error and VWAP bands…), 43 momentum oscillators
@@ -78,12 +79,14 @@ gets the native title bar with traffic lights, window vibrancy behind the sideba
   free public book show a clearly marked simulation).
 - **Market data behind a trait** (`tr_data::MarketData`), routed per asset class to free sources:
 
-  | Asset class | History | Quotes | Live |
-  |---|---|---|---|
-  | Crypto | Binance public REST (`data-api.binance.vision`, then `api.binance.com`), Coinbase Exchange fallback | Binance 24h ticker | Binance kline websocket, Coinbase ticker fallback |
-  | US Treasuries | Treasury.gov daily par yield curve CSV (FRED fallback); Yahoo `^IRX/^FVX/^TNX/^TYX` intraday | Treasury.gov | — |
-  | FX, indices, futures | Yahoo Finance (`EURUSD=X`, `^GSPC`, `CL=F`) | Yahoo spark (batched) | — |
-  | Stocks, ETFs | Alpaca when `APCA_API_KEY_ID`/`APCA_API_SECRET_KEY` are set, else Yahoo | Yahoo spark | — |
+  | Asset class | History | Quotes |
+  |---|---|---|
+  | Crypto | Binance public REST (`data-api.binance.vision`, then `api.binance.com`), Coinbase Exchange fallback | Binance 24h ticker |
+  | US Treasuries | Treasury.gov daily par yield curve CSV (FRED fallback); Yahoo `^IRX/^FVX/^TNX/^TYX` intraday | Treasury.gov |
+  | FX, indices, futures | Yahoo Finance (`EURUSD=X`, `^GSPC`, `CL=F`) | Yahoo spark (batched) |
+  | Stocks, ETFs | Alpaca when `APCA_API_KEY_ID`/`APCA_API_SECRET_KEY` are set, else Yahoo | Yahoo spark |
+
+  These sources are polled, not streamed: live ticks will arrive over IPC from the Rayforce service.
 
   HIP-3 perpetuals such as `xyz:AAPL` remain distinct from listed stocks.
   Chart history for them requires a configured source such as the Rayforce service.
@@ -217,10 +220,11 @@ Every push to `master` builds it and deploys it with the site to
 
 What the browser build can and can't do yet:
 
-- Crypto is live, because Binance and Coinbase allow cross-origin requests. History, quotes, order
-  books and websocket bars all come from them. Yahoo, Treasury.gov, Alpaca and CoinDesk don't allow
-  them, so every other market shows sample data and the toolbar says "Crypto live". A same-origin
-  proxy can fix that later.
+- Crypto is live, because Binance and Coinbase allow cross-origin requests. History, quotes and
+  order books come from them. Yahoo, Treasury.gov, Alpaca and CoinDesk don't allow them, so every
+  other market shows sample data and the toolbar says "Crypto live". A same-origin proxy can fix
+  that later.
+- Live ticks need the Rayforce service, which is desktop-only, so the browser build has none.
 - HIP-3 perpetuals have no built-in browser market data source.
 - Congress disclosures require a desktop build with the `congress` feature.
 - Layouts, settings, and themes are saved in `localStorage` under `terminal/`.
@@ -294,7 +298,7 @@ app/            eframe shell: command line, docked panes, chart widget, panels
 crates/core     Bar/Series, timeframes, market keys + security catalog, indicators and their
                 registry (codes, parameters, panes, levels), sample data
 crates/data     MarketData trait; per-class router (Binance/Coinbase, Treasury.gov/FRED, Yahoo,
-                Alpaca), websocket live feeds, sample provider with simulated ticks;
+                Alpaca), sample provider with simulated ticks;
                 the browser router (crypto live, the rest sampled) and a tokio/browser task shim
 crates/chart    wgpu renderer, LOD pyramids, viewport math, axes, drawings, egui paint callback
 crates/congress Senate eFD + House Clerk parsers, rosters, SQLite store, refresh, alerts, performance
@@ -312,8 +316,7 @@ markers are cheap egui shapes.
 **Threading.** The UI thread sends requests to the worker and drains responses each frame; history
 fetches, pyramid building (≈ 200 ms for 1M bars), indicators and optional Congress storage and ingest
 all run on tokio tasks. The worker owns each chart's bar series, so initial history, paging and live
-websocket ticks merge into one copy; live updates are coalesced to at most four GPU re-uploads a
-second.
+ticks merge into one copy; live updates are coalesced to at most four GPU re-uploads a second.
 
 ## Performance
 
@@ -347,7 +350,7 @@ Measured on Linux with Mesa **llvmpipe (a CPU software rasterizer)** — a real 
 
 ```sh
 cargo test --workspace                       # unit + fixture tests (parsers, indicators, chart, app)
-cargo test -p tr-data -- --ignored           # live tests: every asset class, quotes, curve, search, websocket
+cargo test -p tr-data -- --ignored           # live tests: every asset class, quotes, curve, search
 cargo bench -p tr-core && cargo bench -p tr-chart
 ```
 
@@ -356,9 +359,8 @@ cargo bench -p tr-core && cargo bench -p tr-chart
   spouse/joint owners, wrapped and open-ended amounts, CUSIP vs ticker, exchanges, private holdings,
   a scanned paper filing, Senate search JSON (electronic, paper and amended reports) and PTR tables.
   An end-to-end refresh test covers discovery, roster joins, idempotency and alerts.
-- Data-source parsers are tested against captured responses: Binance klines/24h ticker/websocket
-  kline frames, Coinbase candles/stats/websocket ticker, Treasury.gov curve CSV, FRED CSV, Yahoo
-  chart/spark/search. Market-key parsing, catalog search and symbol mapping per source are unit
+- Data-source parsers are tested against captured responses: Binance klines/24h ticker/depth,
+  Coinbase candles/stats/book, Treasury.gov curve CSV, FRED CSV, Yahoo chart/spark/search. Market-key parsing, catalog search and symbol mapping per source are unit
   tested; opt-in live tests hit the real sources for every asset class.
 - Indicators are checked against reference values (Wilder's RSI example, hand-computed EMA, MACD,
   population-SD Bollinger, session VWAP) and hand-computed windows (stochastic, %R, CCI, WMA,
