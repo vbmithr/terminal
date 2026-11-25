@@ -93,7 +93,8 @@ gets the native title bar with traffic lights, window vibrancy behind the sideba
   No keys are required. `TR_PROVIDER=sample` runs fully offline on deterministic, class-aware sample
   data (BTCUSD near 65,000, EURUSD near 1.09, US10Y near 4.2%) **with simulated live ticks**, and
   the live router falls back to sample data when a source is unreachable. The worker keeps active
-  bars in memory and pages in older history as you scroll left.
+  bars in memory and pages in older history as you scroll left. Charts show the full series as
+  soon as the bars arrive.
 - **Congress trades** (desktop, opt in with `--features congress`)
   - Ingests Periodic Transaction Reports from the **Senate eFD** (efdsearch.senate.gov: agreement
     + CSRF session, DataTables search API, HTML transaction tables) and the **House Clerk**

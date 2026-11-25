@@ -34,8 +34,6 @@ const DEFAULT_VISIBLE: usize = 160;
 /// chart has room for at most seven.
 const MAX_SUB_PANES: usize = 6;
 
-/// Length of the load-in sweep across the visible bars.
-const REVEAL_SECS: f32 = 0.7;
 /// Length of an eased jump (quick ranges, reset, keyboard zoom and pan).
 const GLIDE_SECS: f32 = 0.32;
 /// Time constant of the autoscale easing.
@@ -89,8 +87,6 @@ pub struct ChartState {
     glide: Option<Glide>,
     /// Shown autoscale bounds (transformed) and whether they are log, easing to the target.
     shown_scale: Option<(f64, f64, bool)>,
-    /// Renewed when a load's first bars arrive, which replays the load-in sweep.
-    reveal_key: u64,
     /// Renewed when a load's first Congress markers arrive, which pops them in.
     markers_key: u64,
     loading: bool,
@@ -147,7 +143,6 @@ impl ChartState {
             manual_scale: None,
             glide: None,
             shown_scale: None,
-            reveal_key: 0,
             markers_key: 0,
             loading: false,
             paging: false,
@@ -417,7 +412,6 @@ impl ChartState {
         let old_len = self.bars.len();
         let new_len = bars.len();
         if old_len == 0 && new_len > 0 {
-            self.reveal_key = crate::anim::fresh_key();
             self.shown_scale = None;
         }
         // Keep a glide in progress on the same bars as the data shifts under it.
@@ -789,15 +783,12 @@ impl ChartState {
                 scale,
             });
         }
-        let reveal_t =
-            crate::anim::progress(ui.ctx(), egui::Id::new(("chart-reveal", self.id)), self.reveal_key, REVEAL_SECS);
-        let reveal = Reveal { opacity: ui.opacity(), ..Reveal::sweep(reveal_t, v.left(), v.visible_bars()) };
         let style = Style {
             up: theme::rgba(theme::candle_up()),
             down: theme::rgba(theme::candle_down()),
             color: theme::rgba(amber()),
             pixels_per_point: ui.ctx().pixels_per_point(),
-            reveal,
+            reveal: Reveal { opacity: ui.opacity(), ..Reveal::DONE },
             ..Style::default()
         };
         let mut pane = PricePane {
@@ -925,11 +916,8 @@ impl ChartState {
             }
         }
 
-        // Last price line + axis tag, fading in as the sweep reaches the last bar.
-        let tag_fade = crate::anim::span(reveal_t, 0.8, 1.0);
-        if let Some(last) = self.bars.last()
-            && tag_fade > 0.0
-        {
+        // Last price line and axis tag.
+        if let Some(last) = self.bars.last() {
             let y = price_rect.top() + scale.y_of(last.close) as f32;
             if price_rect.y_range().contains(y) {
                 let col = if last.is_up() { theme::up() } else { theme::down() };
@@ -938,18 +926,18 @@ impl ChartState {
                     price_painter.hline(
                         xx..=(xx + 3.0).min(price_rect.right()),
                         y,
-                        Stroke::new(1.0, col.gamma_multiply(0.6 * tag_fade)),
+                        Stroke::new(1.0, col.gamma_multiply(0.6)),
                     );
                     xx += 6.0;
                 }
                 let tag = Rect::from_min_size(pos2(plot_all.right() + 1.0, y - 8.0), vec2(AXIS_W - 2.0, 16.0));
-                axis_painter.rect_filled(tag, 0.0, col.gamma_multiply(tag_fade));
+                axis_painter.rect_filled(tag, 0.0, col);
                 axis_painter.text(
                     tag.left_center() + vec2(5.0, 0.0),
                     Align2::LEFT_CENTER,
                     scale::format_price(last.close, self.sec.decimals(last.close)),
                     mono(11.0),
-                    Color32::BLACK.gamma_multiply(tag_fade),
+                    Color32::BLACK,
                 );
             }
         }
@@ -960,7 +948,7 @@ impl ChartState {
         // ---- congress markers ----
         self.hover_marker = None;
         if self.show_congress {
-            self.paint_markers(ui, price_rect, &v, &scale, hover, &reveal);
+            self.paint_markers(ui, price_rect, &v, &scale, hover);
         }
 
         // ---- crosshair + legend ----
@@ -1349,17 +1337,8 @@ impl ChartState {
         }
     }
 
-    /// Congress trade markers. They pop in once the reveal sweep has passed their bar, and
-    /// left to right when they arrive after it.
-    fn paint_markers(
-        &mut self,
-        ui: &Ui,
-        rect: Rect,
-        v: &Viewport,
-        s: &PriceScale,
-        hover: Option<Pos2>,
-        reveal: &Reveal,
-    ) {
+    /// Congress trade markers pop in from left to right when they arrive.
+    fn paint_markers(&mut self, ui: &Ui, rect: Rect, v: &Viewport, s: &PriceScale, hover: Option<Pos2>) {
         if self.markers.is_empty() || self.bars.is_empty() {
             return;
         }
@@ -1383,9 +1362,8 @@ impl ChartState {
             let n = stack.entry((i, sell)).or_insert(0);
             let x = rect.left() + v.x_center(i) as f32;
             let off = 6.0 + full_r + *n as f32 * (2.0 * full_r + 1.0);
-            let swept = ((reveal.front - (i as f64 + 0.5)) / reveal.ramp as f64).clamp(0.0, 1.0) as f32;
             let lead = 0.5 * (x - rect.left()) / rect.width().max(1.0);
-            let pop = crate::anim::ease_out_back(swept.min(crate::anim::span(arrive, lead, lead + 0.5)));
+            let pop = crate::anim::ease_out_back(crate::anim::span(arrive, lead, lead + 0.5));
             if pop <= 0.01 {
                 *n += 1;
                 continue;
