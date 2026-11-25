@@ -59,8 +59,16 @@ perpetual on the same underlying are distinct. The configured chart reads its
 initial history and scrollback through Rayforce IPC. It does not attach a live
 feed.
 
-Build with `cargo run --locked --features rayforce-history`. Cargo resolves the
-bindings from the sibling `rayforce-rs` checkout. The feature build requires that
-checkout's native submodules and build prerequisites. An absent
-`terminal.toml` or absent `[rayforce_history]` table leaves the existing chart
-provider active.
+Build with `cargo run --locked --features rayforce-history`. The client is the
+pure-Rust one from the sibling `rayforce-rs-ipc` checkout: a TCP connection and
+the wire format, no C library, no embedded engine, and nothing to build beyond
+the crate itself. An absent `terminal.toml` or absent `[rayforce_history]` table
+leaves the existing chart provider active.
+
+`history.stub.rfl` is a stand-in for `history.rfl` with one fixed page and no
+upstream, so the desktop's history client can be tested against a real engine
+(`app/src/rayforce_history.rs` includes it):
+
+```sh
+rayforce -p 5017 history.stub.rfl
+```
