@@ -71,6 +71,15 @@ web-sys = { version = "0.3", features = [
 [dev-dependencies]
 async-trait = "0.1"
 
+# The chart-history client: RayforceDB's wire protocol in pure Rust, no C library and no embedded
+# engine. Pinned by revision so a build is reproducible; the crate is at
+# https://github.com/deepmarker/rayforce-rs-ipc and is not published on crates.io yet. To build
+# against a local checkout instead, patch it in rather than editing this line:
+#
+#   # .cargo/config.toml
+#   [patch."https://github.com/deepmarker/rayforce-rs-ipc"]
+#   rayforce-rs-ipc = { path = "../rayforce-rs-ipc" }
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies.rayforce-rs-ipc]
-path = "../../rayforce-rs-ipc"
+git = "https://github.com/deepmarker/rayforce-rs-ipc"
+rev = "4022e58e5343a9c77fc64584a3e1fdab7a2dffad"
 optional = true

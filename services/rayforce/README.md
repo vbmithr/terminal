@@ -59,11 +59,21 @@ perpetual on the same underlying are distinct. The configured chart reads its
 initial history and scrollback through Rayforce IPC. It does not attach a live
 feed.
 
-Build with `cargo run --locked --features rayforce-history`. The client is the
-pure-Rust one from the sibling `rayforce-rs-ipc` checkout: a TCP connection and
-the wire format, no C library, no embedded engine, and nothing to build beyond
-the crate itself. An absent `terminal.toml` or absent `[rayforce_history]` table
-leaves the existing chart provider active.
+Build with `cargo run --locked --features rayforce-history`. The client is
+`rayforce-rs-ipc`, fetched from <https://github.com/deepmarker/rayforce-rs-ipc> at
+the revision pinned in `app/Cargo.toml`: a TCP connection and the wire format, no
+C library, no embedded engine, and nothing to build beyond the crate itself. An
+absent `terminal.toml` or absent `[rayforce_history]` table leaves the existing
+chart provider active.
+
+Working on the client? Point the build at a local checkout rather than editing
+the pin:
+
+```toml
+# .cargo/config.toml
+[patch."https://github.com/deepmarker/rayforce-rs-ipc"]
+rayforce-rs-ipc = { path = "../rayforce-rs-ipc" }
+```
 
 `history.stub.rfl` is a stand-in for `history.rfl` with one fixed page and no
 upstream, so the desktop's history client can be tested against a real engine
