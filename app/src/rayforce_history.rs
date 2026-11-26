@@ -31,14 +31,60 @@ const LISTINGS_LIMIT: i64 = 5000;
 /// The column names a bar page carries, in the order the request's rows are read.
 const PRICE_COLUMNS: [&str; 5] = ["open", "high", "low", "close", "volume"];
 
-/// One row of `front_listings`: a listing, the alias the front gives it ("" for none), and its
-/// first and last bar as Unix seconds.
+/// A listing exactly: the venue (which says the product too) and the venue's own symbol. It is
+/// sent to the front as a dict, never as a string the front would have to take apart.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListingRef {
+    pub venue: String,
+    pub symbol: String,
+}
+
+/// What a history request names: a listing exactly, or an alias, the name the front gives a
+/// listing for a client whose keys are strings (a chart's market key). The front looks an alias
+/// up and never parses it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Target {
+    Alias(String),
+    Listing(ListingRef),
+}
+
+impl Target {
+    /// The reference as the front takes it: an alias string, or a `{venue symbol}` dict.
+    fn value(&self) -> Value {
+        match self {
+            Target::Alias(alias) => Value::Str(alias.clone()),
+            Target::Listing(l) => Value::Dict(
+                Box::new(Value::Syms(vec![Sym::intern("venue"), Sym::intern("symbol")])),
+                Box::new(Value::List(vec![Value::Sym(Sym::intern(&l.venue)), Value::Sym(Sym::intern(&l.symbol))])),
+            ),
+        }
+    }
+
+    fn label(&self) -> String {
+        match self {
+            Target::Alias(alias) => alias.clone(),
+            Target::Listing(l) => format!("{}/{}", l.venue, l.symbol),
+        }
+    }
+}
+
+/// One row of `front_listings`: a listing, a display id, the alias the front gives it ("" for
+/// none), and its first and last bar as Unix seconds.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Listing {
+    /// For display and search only (`BFU/BTCUSDT`): never sent back to the front.
     pub id: String,
+    pub venue: String,
+    pub symbol: String,
     pub alias: String,
     pub first_bar: Option<i64>,
     pub last_bar: Option<i64>,
+}
+
+impl Listing {
+    pub fn reference(&self) -> ListingRef {
+        ListingRef { venue: self.venue.clone(), symbol: self.symbol.clone() }
+    }
 }
 
 /// What `front_describe` answers: the service, its functions, and each upstream's state.
@@ -59,7 +105,7 @@ pub struct Upstream {
 pub struct History {
     host: String,
     port: u16,
-    /// The keys (listing ids and aliases) the front served when last asked, and when.
+    /// The market keys (aliases) the front served when last asked, and when.
     keys: Mutex<Option<(Instant, Arc<HashSet<String>>)>>,
 }
 
@@ -92,7 +138,7 @@ impl History {
         self.keys.lock().expect("keys lock").as_ref().is_some_and(|(_, keys)| keys.contains(key))
     }
 
-    /// Whether the front serves `key`, a listing (`BFU/BTCUSDT`) or an alias (`BTCUSD Curncy`).
+    /// Whether the front serves `key`, an alias it gives one of its listings (`BTCUSDT BFU Perp`).
     ///
     /// The answer is the front's own list, asked again once a minute. A front that cannot be
     /// asked keeps what it last said: a key it served stays its, and its charts then report the
@@ -121,10 +167,32 @@ impl History {
         }
     }
 
+    /// A page of bars for a chart's market key, an alias the front knows.
     pub async fn fetch(&self, key: &str, tf: Timeframe, end: Option<i64>, limit: usize) -> anyhow::Result<Vec<Bar>> {
-        let (host, port, key) = (self.host.clone(), self.port, key.to_string());
+        self.fetch_target(Target::Alias(key.to_string()), tf, end, limit).await
+    }
+
+    /// A page of bars for a listing exactly.
+    pub async fn fetch_listing(
+        &self,
+        listing: &ListingRef,
+        tf: Timeframe,
+        end: Option<i64>,
+        limit: usize,
+    ) -> anyhow::Result<Vec<Bar>> {
+        self.fetch_target(Target::Listing(listing.clone()), tf, end, limit).await
+    }
+
+    async fn fetch_target(
+        &self,
+        target: Target,
+        tf: Timeframe,
+        end: Option<i64>,
+        limit: usize,
+    ) -> anyhow::Result<Vec<Bar>> {
+        let (host, port) = (self.host.clone(), self.port);
         // The client is blocking, so it runs on the blocking pool rather than on an async worker.
-        tokio::task::spawn_blocking(move || request(&host, port, &key, tf, end, limit))
+        tokio::task::spawn_blocking(move || request(&host, port, &target, tf, end, limit))
             .await
             .context("Rayforce history task")?
     }
@@ -177,7 +245,7 @@ fn connect(host: &str, port: u16) -> anyhow::Result<Conn> {
 fn request(
     host: &str,
     port: u16,
-    key: &str,
+    target: &Target,
     tf: Timeframe,
     end: Option<i64>,
     limit: usize,
@@ -195,27 +263,21 @@ fn request(
     };
     let request = Value::List(vec![
         Value::Sym(Sym::intern("front_history")),
-        Value::Str(key.to_string()),
+        target.value(),
         resolution(tf),
         end,
         Value::I64(i64::try_from(limit.clamp(1, 5000)).expect("clamped to 5000")),
     ]);
     let response = connect(host, port)?
         .send_sync_timeout(&request, TIMEOUT)
-        .with_context(|| format!("Rayforce history for {key}"))?;
+        .with_context(|| format!("Rayforce history for {}", target.label()))?;
     decode(&response)
 }
 
-/// The keys the front serves: every listing id and every alias it has.
+/// The market keys the front serves: the aliases it gives its listings. (A listing's display id
+/// is no key: the front takes a listing as a dict, and an alias as a name it looks up.)
 fn listings(host: &str, port: u16) -> anyhow::Result<HashSet<String>> {
-    let mut keys = HashSet::new();
-    for row in listing_rows(host, port)? {
-        keys.insert(row.id);
-        if !row.alias.is_empty() {
-            keys.insert(row.alias);
-        }
-    }
-    Ok(keys)
+    Ok(listing_rows(host, port)?.into_iter().map(|row| row.alias).filter(|alias| !alias.is_empty()).collect())
 }
 
 /// `front_listings` for every listing it has.
@@ -227,16 +289,30 @@ fn listing_rows(host: &str, port: u16) -> anyhow::Result<Vec<Listing>> {
 
 fn decode_listings(table: &Value) -> anyhow::Result<Vec<Listing>> {
     let ids = texts(column(table, "id")?, "id")?;
+    let venues = texts(column(table, "venue")?, "venue")?;
+    let symbols = texts(column(table, "symbol")?, "symbol")?;
     let aliases = texts(column(table, "alias")?, "alias")?;
-    anyhow::ensure!(ids.len() == aliases.len(), "Rayforce listings: id and alias columns differ in length");
+    anyhow::ensure!(
+        ids.len() == aliases.len() && ids.len() == venues.len() && ids.len() == symbols.len(),
+        "Rayforce listings: columns differ in length"
+    );
     // Coverage is optional: a front that does not report it still lists.
     let first = optional_seconds(table, "first_bar", ids.len())?;
     let last = optional_seconds(table, "last_bar", ids.len())?;
     Ok(ids
         .into_iter()
+        .zip(venues)
+        .zip(symbols)
         .zip(aliases)
         .enumerate()
-        .map(|(i, (id, alias))| Listing { id, alias, first_bar: first[i], last_bar: last[i] })
+        .map(|(i, (((id, venue), symbol), alias))| Listing {
+            id,
+            venue,
+            symbol,
+            alias,
+            first_bar: first[i],
+            last_bar: last[i],
+        })
         .collect())
 }
 
@@ -390,11 +466,18 @@ mod tests {
         )
     }
 
+    /// The BFU perpetual of BTCUSDT, as a listing exactly.
+    fn btc() -> Target {
+        Target::Listing(ListingRef { venue: "BFU".into(), symbol: "BTCUSDT".into() })
+    }
+
     /// A `front_listings` reply: a BFU perpetual with an alias and a spot listing without one.
     fn listing_table() -> Value {
         Value::table([
             ("id", Value::Strs(vec!["BFU/BTCUSDT".into(), "BIN/BTCUSDT".into()])),
-            ("alias", Value::Strs(vec!["BTCUSD Curncy".into(), String::new()])),
+            ("venue", Value::Syms(vec![Sym::intern("BFU"), Sym::intern("BIN")])),
+            ("symbol", Value::Syms(vec![Sym::intern("BTCUSDT"), Sym::intern("BTCUSDT")])),
+            ("alias", Value::Strs(vec!["BTCUSDT BFU Perp".into(), String::new()])),
         ])
         .expect("listings table")
     }
@@ -484,11 +567,15 @@ mod tests {
             return;
         };
         let keys = listings("127.0.0.1", port).expect("listings");
-        assert_eq!(
-            keys,
-            HashSet::from(["BFU/BTCUSDT".to_string(), "BIN/BTCUSDT".to_string(), "BTCUSD Curncy".to_string()])
-        );
-        let bars = request("127.0.0.1", port, "BTCUSD Curncy", Timeframe::H1, None, 500).expect("fetch");
+        assert_eq!(keys, HashSet::from(["BTCUSDT BFU Perp".to_string()]), "a display id is no key");
+        let rows = listing_rows("127.0.0.1", port).expect("rows");
+        assert_eq!(rows[0].reference(), ListingRef { venue: "BFU".into(), symbol: "BTCUSDT".into() });
+        assert_eq!(rows[0].id, "BFU/BTCUSDT");
+        let alias = Target::Alias("BTCUSDT BFU Perp".into());
+        let by_alias = request("127.0.0.1", port, &alias, Timeframe::H1, None, 500).expect("fetch by alias");
+        let by_dict = request("127.0.0.1", port, &btc(), Timeframe::H1, None, 500).expect("fetch by listing");
+        assert_eq!(by_alias, by_dict, "the alias and the listing it names answer the same bars");
+        let bars = by_dict;
         assert_eq!(bars.len(), 2);
         assert_eq!(bars[0].ts, 1_789_732_800);
         assert_eq!(
@@ -509,10 +596,10 @@ mod tests {
             eprintln!("skipping: set TERMINAL_FRONT_PORT to a front holding BFU/BTCUSDT");
             return;
         };
-        let keys = listings("127.0.0.1", port).expect("listings");
-        assert!(keys.contains("BFU/BTCUSDT"), "{keys:?}");
+        let rows = listing_rows("127.0.0.1", port).expect("listings");
+        assert!(rows.iter().any(|l| l.reference() == ListingRef { venue: "BFU".into(), symbol: "BTCUSDT".into() }));
         for tf in Timeframe::ALL {
-            let bars = request("127.0.0.1", port, "BFU/BTCUSDT", tf, None, 5).unwrap_or_else(|e| panic!("{tf}: {e:#}"));
+            let bars = request("127.0.0.1", port, &btc(), tf, None, 5).unwrap_or_else(|e| panic!("{tf}: {e:#}"));
             assert_eq!(bars.len(), 5, "{tf}");
             assert!(bars.windows(2).all(|w| w[0].ts < w[1].ts), "{tf}: not ascending");
             assert!(bars.iter().all(|b| b.low <= b.open.min(b.close) && b.high >= b.open.max(b.close)), "{tf}");
@@ -521,10 +608,14 @@ mod tests {
             }
         }
         // A listing the front does not know is refused, never answered with invented bars.
-        assert!(request("127.0.0.1", port, "NOSUCH/LISTING", Timeframe::H1, None, 5).is_err());
+        let nosuch = Target::Listing(ListingRef { venue: "NOSUCH".into(), symbol: "LISTING".into() });
+        assert!(request("127.0.0.1", port, &nosuch, Timeframe::H1, None, 5).is_err());
+        // A string is never taken apart into a listing: it must be an alias the front knows.
+        let slashed = Target::Alias("BFU/BTCUSDT".into());
+        assert!(request("127.0.0.1", port, &slashed, Timeframe::H1, None, 5).is_err());
         // Scrollback over hours: contiguous pages, since BTCUSDT trades every hour.
-        let newest = request("127.0.0.1", port, "BFU/BTCUSDT", Timeframe::H1, None, 24).expect("newest");
-        let older = request("127.0.0.1", port, "BFU/BTCUSDT", Timeframe::H1, Some(newest[0].ts), 24).expect("older");
+        let newest = request("127.0.0.1", port, &btc(), Timeframe::H1, None, 24).expect("newest");
+        let older = request("127.0.0.1", port, &btc(), Timeframe::H1, Some(newest[0].ts), 24).expect("older");
         assert_eq!(older.len(), 24);
         assert_eq!(older[23].ts, newest[0].ts - 3600, "the page before starts where the newest begins");
     }
@@ -533,7 +624,7 @@ mod tests {
     async fn a_page_of_bars_is_decoded() {
         let (port, server) = serve_one(page());
         let history = History::at(&format!("127.0.0.1:{port}")).expect("address");
-        let bars = history.fetch("BTCUSD Curncy", Timeframe::H1, None, 500).await.expect("fetch");
+        let bars = history.fetch("BTCUSDT BFU Perp", Timeframe::H1, None, 500).await.expect("fetch");
         assert_eq!(bars.len(), 2);
         assert_eq!(bars[0].ts, 1_789_732_800);
         assert_eq!(
@@ -546,20 +637,34 @@ mod tests {
         let request = server.join().expect("server");
         let Value::List(items) = request else { panic!("request is a {}", request.kind()) };
         assert_eq!(items[0], Value::Sym(Sym::intern("front_history")));
-        assert_eq!(items[1], Value::Str("BTCUSD Curncy".into()), "the chart's own key goes to the front");
+        assert_eq!(items[1], Value::Str("BTCUSDT BFU Perp".into()), "the chart's own key goes to the front");
         assert_eq!(items[2], Value::Timespan(3_600_000_000_000));
         assert_eq!(items[3], Value::Null);
         assert_eq!(items[4], Value::I64(500));
     }
 
+    /// A listing goes to the front as a dict of two symbols, never as a "VENUE/SYMBOL" string to
+    /// take apart; an alias goes as the string it is.
+    #[test]
+    fn a_listing_is_sent_as_a_dict_and_an_alias_as_a_string() {
+        let Value::Dict(keys, values) = btc().value() else { panic!("a listing is a dict") };
+        assert_eq!(*keys, Value::Syms(vec![Sym::intern("venue"), Sym::intern("symbol")]));
+        assert_eq!(*values, Value::List(vec![Value::Sym(Sym::intern("BFU")), Value::Sym(Sym::intern("BTCUSDT"))]));
+        assert_eq!(Target::Alias("BTCUSDT BFU Perp".into()).value(), Value::Str("BTCUSDT BFU Perp".into()));
+        let (port, server) = serve_one(page());
+        request("127.0.0.1", port, &btc(), Timeframe::H1, None, 5).expect("fetch");
+        let Value::List(items) = server.join().expect("server") else { panic!("not a list") };
+        assert_eq!(items[1], btc().value());
+    }
+
     #[test]
     fn paging_sends_the_cutoff_as_a_rayforce_timestamp() {
         let (port, server) = serve_one(page());
-        let bars = request("127.0.0.1", port, "BFU/BTCUSDT", Timeframe::D1, Some(1_789_732_800), 10).expect("fetch");
+        let bars = request("127.0.0.1", port, &btc(), Timeframe::D1, Some(1_789_732_800), 10).expect("fetch");
         assert_eq!(bars.len(), 2);
         let request = server.join().expect("server");
         let Value::List(items) = request else { panic!("not a list") };
-        assert_eq!(items[1], Value::Str("BFU/BTCUSDT".into()));
+        assert_eq!(items[1], btc().value());
         assert_eq!(items[2], Value::Timespan(86_400_000_000_000));
         // 2026-09-18T12:00:00Z is 843048000000000000 nanoseconds after 2000-01-01.
         assert_eq!(items[3], Value::Timestamp(843_048_000_000_000_000));
@@ -575,7 +680,7 @@ mod tests {
 
     #[test]
     fn an_unrepresentable_cutoff_is_refused_before_connecting() {
-        let error = request("127.0.0.1", 1, "BFU/BTCUSDT", Timeframe::H1, Some(i64::MAX), 10).unwrap_err();
+        let error = request("127.0.0.1", 1, &btc(), Timeframe::H1, Some(i64::MAX), 10).unwrap_err();
         assert!(error.to_string().contains("outside the Rayforce range"), "{error}");
     }
 
@@ -621,8 +726,8 @@ mod tests {
     async fn the_served_keys_are_the_fronts_listings() {
         let (port, server) = serve_one(listing_table());
         let history = History::at(&format!("127.0.0.1:{port}")).expect("address");
-        assert!(history.serves("BTCUSD Curncy").await);
-        assert!(history.serves("BIN/BTCUSDT").await, "a listing is served under its id as well");
+        assert!(history.serves("BTCUSDT BFU Perp").await);
+        assert!(!history.serves("BIN/BTCUSDT").await, "a display id is no key: the front takes a dict or an alias");
         assert!(!history.serves("AAPL US Equity").await);
         assert!(!history.serves("").await, "an empty alias is no key");
         // One connection served all four: the listener is gone after the first.
@@ -637,7 +742,9 @@ mod tests {
     fn listing_rows_carry_coverage_when_the_front_reports_it() {
         let table = Value::table([
             ("id", Value::Strs(vec!["BFU/BTCUSDT".into(), "BFU/NEWUSDT".into()])),
-            ("alias", Value::Strs(vec!["BTCUSD Curncy".into(), String::new()])),
+            ("venue", Value::Syms(vec![Sym::intern("BFU"), Sym::intern("BFU")])),
+            ("symbol", Value::Syms(vec![Sym::intern("BTCUSDT"), Sym::intern("NEWUSDT")])),
+            ("alias", Value::Strs(vec!["BTCUSDT BFU Perp".into(), String::new()])),
             ("first_bar", Value::Timestamps(vec![0, i64::MIN])),
             ("last_bar", Value::Timestamps(vec![843_048_000_000_000_000, 843_048_060_000_000_000])),
         ])
@@ -648,12 +755,16 @@ mod tests {
             vec![
                 Listing {
                     id: "BFU/BTCUSDT".into(),
-                    alias: "BTCUSD Curncy".into(),
+                    venue: "BFU".into(),
+                    symbol: "BTCUSDT".into(),
+                    alias: "BTCUSDT BFU Perp".into(),
                     first_bar: Some(946_684_800),
                     last_bar: Some(1_789_732_800),
                 },
                 Listing {
                     id: "BFU/NEWUSDT".into(),
+                    venue: "BFU".into(),
+                    symbol: "NEWUSDT".into(),
                     alias: String::new(),
                     first_bar: None,
                     last_bar: Some(1_789_732_860)
@@ -672,7 +783,12 @@ mod tests {
 
     #[test]
     fn a_reply_that_is_not_a_listing_table_is_refused() {
-        let no_alias = Value::table([("id", Value::Strs(vec!["BFU/BTCUSDT".into()]))]).expect("table");
+        let no_alias = Value::table([
+            ("id", Value::Strs(vec!["BFU/BTCUSDT".into()])),
+            ("venue", Value::Syms(vec![Sym::intern("BFU")])),
+            ("symbol", Value::Syms(vec![Sym::intern("BTCUSDT")])),
+        ])
+        .expect("table");
         assert!(decode_listings(&no_alias).is_err(), "the alias column is required");
         assert!(decode_listings(&Value::Null).is_err());
     }
@@ -707,7 +823,7 @@ mod tests {
     #[tokio::test]
     async fn a_front_never_reached_serves_nothing() {
         let history = History::at(&format!("127.0.0.1:{}", free_port())).expect("address");
-        assert!(!history.serves("BTCUSD Curncy").await);
+        assert!(!history.serves("BTCUSDT BFU Perp").await);
     }
 
     /// A front that goes away keeps its served keys, so its charts say it is unreachable instead
@@ -716,14 +832,14 @@ mod tests {
     async fn a_front_that_goes_away_keeps_the_keys_it_served() {
         let (port, server) = serve_one(listing_table());
         let history = History::at(&format!("127.0.0.1:{port}")).expect("address");
-        assert!(history.serves("BTCUSD Curncy").await);
+        assert!(history.serves("BTCUSDT BFU Perp").await);
         server.join().expect("server");
         // Age the cache past its time to live, as a minute without a chart would.
         let mut keys = history.keys.lock().expect("keys lock");
         let (_, served) = keys.clone().expect("keys");
         *keys = Some((Instant::now() - KEYS_TTL - Duration::from_secs(1), served));
         drop(keys);
-        assert!(history.serves("BTCUSD Curncy").await, "the stale answer stands when the front is away");
+        assert!(history.serves("BTCUSDT BFU Perp").await, "the stale answer stands when the front is away");
         assert!(!history.serves("AAPL US Equity").await);
     }
 }

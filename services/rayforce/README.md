@@ -5,15 +5,16 @@ in deepmarker/dm). It is the only address Terminal is configured with. It holds 
 describes what the host serves, lists the listings, and answers history by asking the service
 that owns the data (today the bars service; quotes, book and congress follow the same way).
 
-Terminal holds no venue, symbol or series. A chart's market key (`BTCUSD Curncy`) goes to the
-front as it is, and the front resolves it, as an alias or as a `VENUE/SYMBOL` listing
-(`BFU/BTCUSDT`). Spot and perpetual stay distinct because the front's listings are. Which keys
-exist, what they are called and what they cover come from the front's `front_listings`.
+Terminal holds no venue, symbol or series. A listing is named to the front by a dict,
+`{venue: 'BFU symbol: 'BTCUSDT}`: nothing is read out of a string, and spot and perpetual stay
+distinct because their venues are. A chart's market key reaches the front as an alias, a name
+the front gives a listing, which it looks up and never parses. Which listings exist, what they
+are called and what they cover come from the front's `front_listings`.
 
 ```lisp
-(front_listings null 5000)                              ; the listings and aliases it serves
-(front_history "BTCUSD Curncy" 0D01:00:00 null 500)     ; the newest 500 hourly bars
-(front_history "BTCUSD Curncy" 0D01:00:00 end 500)      ; scrollback: end is exclusive
+(front_listings null 5000)                              ; the listings, with their aliases
+(front_history (dict ['venue 'symbol] (list 'BFU 'BTCUSDT)) 0D01:00:00 null 500)  ; a listing
+(front_history "BTCUSDT BFU Perp" 0D01:00:00 end 500)   ; an alias; scrollback: end is exclusive
 ```
 
 Timeframes map to a timespan (1m to 1D) or to the calendar buckets `'week` and `'month`; the
@@ -72,8 +73,9 @@ terminal cli search DOGE [--net]          # the dropdown's suggestions
 
 `history` and `search --net` use the built-in providers *without* their sample-data fallback:
 a symbol the sources do not know is an error (`yahoo DOGEEE: HTTP 404`), never generated bars.
-`history` also accepts a front listing typed as is (`BFU/DOGEUSDT`), which the command line
-itself cannot reach (it reads `BFU/DOGEUSDT` as a pair); `resolve` says so. The Rayforce commands
+`history` also accepts a front listing typed as its display id (`BFU/DOGEUSDT`), which it looks
+up in the front's rows for the venue and the symbol and sends as a dict; the command line itself
+cannot reach it (it reads `BFU/DOGEUSDT` as a pair), and `resolve` says so. The Rayforce commands
 need `--features rayforce-history`.
 
 ## Test the client

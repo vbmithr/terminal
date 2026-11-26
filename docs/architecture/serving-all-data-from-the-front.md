@@ -1,0 +1,191 @@
+# Serving all market data from the front
+
+Status: plan, written 2026-11-26. It records what exists, what a security is, the phases that
+retire the Rust data adapters, and the decisions still open. Phases 1 and 2 describe work not
+yet done.
+
+## Goal and principle
+
+Terminal's data comes from one Rayforce process, the **front**
+(`ocaml/src/rftp/rfl/front.rfl` in deepmarker/dm). Terminal knows its address and nothing else.
+Each capability the front serves appears in `front_describe`, and Terminal enables panes from
+that. An adapter in `crates/data` is deleted only once the front answers its operation, per
+operation and per asset class, never before. A source that fails is an error the interface
+shows; generated data is never substituted for bars, quotes or the yield curve (it is allowed
+only where the data type carries its own `simulated` mark, and in the explicit demo mode
+`TR_PROVIDER=sample`).
+
+`terminal cli` is the acceptance tool at every step: it shows which source answered, and it
+reads the same preferences and environment as the app.
+
+## Where things stand
+
+- **Terminal's data layer** is the `MarketData` trait: history, quotes, live, search, news,
+  options, order book and the Treasury curve. The adapters behind it are about 1,960 lines:
+  Yahoo, Binance and Coinbase, Treasury, Alpaca, RSS, a router and a sample provider.
+- **The front** serves one operation, history, plus `front_listings` and `front_describe`,
+  from the bars service, for 30 BFU (USDⓈ-M futures) symbols, 1m to 1M, up to 2026-10-10. That
+  is a static snapshot: nothing is current.
+- **dm has more that the front does not expose yet**: `quotes.rfl` (the latest trade, best bid
+  and offer and statistics per instrument), `book.rfl` and `depth_rdb` (current books), a
+  tickerplant, the instrument-identity registry, and a Congress service designed over the same
+  IPC. The live stack was not running on the dev host when last checked.
+- **Only crypto exists in Coinlake.** Equities, ETFs, FX, indices, commodities and rates have no
+  source in dm; the Rust adapters are their only source.
+- **Memory is bounded**: the front and the bars service run under `-m`, and a request reads a
+  window, not a symbol's history (about 190 MB and 13 ms for the newest 500 hourly bars).
+
+## What a security is
+
+The Bloomberg yellow key (`Equity`, `Index`, `Curncy`, `Govt`, `Comdty`, …) is a coarse market
+sector used to find a security. It does not say what contract it is, and it is wrong for most
+of what Coinlake holds: a perpetual swap is not a currency pair, and `BTCUSD` in Bloomberg's own
+usage is a USD-quoted spot pair, not a USDT-margined perpetual.
+
+A security is therefore described by three fields, and the yellow key is only a display
+mapping on top:
+
+- **kind**: spot, perpetual, dated future, option, share or ETF, index, yield.
+- **underlying**: crypto, FX, equity, commodity, rate, index; for derivatives also the margin
+  or settlement asset, and later the multiplier, expiry, strike and side.
+- **venue**: BIN, BINUS, BFU, BFC, HL xyz, and so on.
+
+| Kind | Examples | Yellow key | In Coinlake today |
+|---|---|---|---|
+| Spot pair | EURUSD, BTCUSD | Curncy | BIN and BINUS archives exist, not loaded |
+| Perpetual | BFU BTCUSDT, BFU XAUUSDT, HL `xyz:AAPL` | Perp | 30 BFU loaded |
+| Dated future | BFU quarterlies (53 in the klines) | Fut (proposed) | in the klines, not loaded |
+| Option | Binance options | not decided | none |
+| Share or ETF | AAPL, SPY | Equity | none |
+| Index | SPX | Index | none |
+| Yield | US10Y | Govt | none |
+| Commodity | CL1 | Comdty | only through perps on commodities |
+
+The 30 loaded BFU symbols are 17 crypto USDT-margined perpetuals, 3 USDC-margined perpetuals
+(BTCUSDC, ETHUSDC, SOLUSDC), and 10 perpetuals on non-crypto underlyings: metals (XAU, XAG),
+oil (CL, BZ), stocks (SNDK, MU, SKHYNIX) and ETF-like contracts (SOXL, KORU, SPCX). None of the
+30 is a `Curncy`.
+
+### How the front names a listing
+
+A listing is a dict, `{venue: 'BFU symbol: 'BTCUSDT}`: the venue, which says the product too, and
+the venue's own symbol. Nothing is read out of a string. The same dict grows fields (kind,
+margin, expiry) as the identity does, and a front refuses a field it does not know. An *alias*
+is a string the front's configuration gives a listing, for a client whose keys are strings; it
+is looked up, never parsed, and is a convenience, not an identity. The display id
+`BFU/BTCUSDT` of a `front_listings` row is for display and search only.
+
+### Key grammar (proposed)
+
+Terminal's command line reads `TICKER [market] YELLOWKEY`. The market slot is only `US` today;
+generalized to a venue it gives `BTCUSDT BFU Perp` and `XAUUSDT BFU Perp`, and it makes every
+listing typeable (the slash of `BFU/BTCUSDT` reads as a currency pair today, so 28 of the 30
+listings cannot be reached from the command line). A bare ticker keeps its Bloomberg default
+(`AAPL` is `AAPL US Equity`, the share).
+
+### Two worked examples
+
+- `BTCUSDT BFU Perp`: kind perpetual, underlying crypto (margin USDT), venue BFU. The front
+  has it; the key is typed with its venue because several venues and kinds share the ticker.
+- `AAPL`: kind share, underlying equity, venue the US composite market. Its options (`OMON`)
+  and the Hyperliquid perpetual (`xyz:AAPL`, reached by `PERP`) are separate instruments linked
+  by the underlying, not the same key. For equities the request also carries what crypto does
+  not need: adjustment (split and dividend), session (regular or extended hours), feed
+  (consolidated or IEX-only), currency, and the exchange's session date for a daily bar
+  (the bars service rolls days up on UTC midnight, which is right for crypto and wrong for AAPL).
+  These belong to the request, not the identity, and to the cache key.
+
+## Phases
+
+Each phase is shippable and names what it lets us delete.
+
+1. **Identity from the front.** The command line and the dropdown reach every listing in
+   `front_listings`; the front generates an alias for each listing from the kind of contract
+   its venue lists, not from hand-written configuration; `terminal cli resolve` agrees. No new
+   data. Removes the crypto entries of the Rust catalog and the Binance symbol search. Exit:
+   every listing the front lists opens from the command line and the dropdown.
+   *Front half done (2026-11-26):* a listing is named by a `{venue symbol}` dict, never a
+   string taken apart; every listing has one alias (`TICKER VENUE LABEL`, configured or
+   generated); `front_listings` returns the aliases; `terminal cli history` reaches a listing
+   by alias or by dict. *Left, in Terminal:* the command line and `Security` do not accept a
+   key such as `BTCUSDT BFU Perp` yet, so no pane can hold one, and the dropdown does not list
+   the front's listings.
+2. **Current bars.** A scheduled append job, spot (BIN) and more symbols, and the gap after
+   2026-10-10 closed (it needs the definition-boundary decision: a boundary at
+   2026-10-11T17:59:37.8Z falls inside a 1-minute candle and the reconstruction refuses it).
+   `front_describe` reports each listing's last bar. Then Binance and Coinbase history can go.
+   Exit: `terminal cli history` shows the front for every crypto key, and the data is fresh.
+3. **Quotes.** A batch `front_quotes` with last, previous close and per-field staleness, first
+   from bars and then from `quotes.rfl`. Removes crypto quotes.
+4. **Live.** A push channel from the tickerplant through the front for the open chart's
+   current bar. Needs the live stack running. The adapters had none, so nothing is removed.
+5. **Order books.** `front_book` over `book.rfl`. After this all crypto is front-only and
+   `crypto.rs`, Coinbase and the web crypto adapter can be deleted.
+6. **Non-crypto.** Vendor adapters move server-side as scheduled loaders that write the same
+   layout under new venue codes, so Terminal never calls a vendor. Order: the Treasury curve
+   (small, official), then daily FX, indices and commodities, then equities; options and news
+   last. Congress follows its own design (`congress-service.md`).
+7. **Delete the providers of `tr-data`.** The trait shrinks to a client of the front; sample
+   data stays for tests and the explicit demo mode.
+
+### Terminal side of phase 1: the open design question
+
+`Security` is a ticker and an asset class; its key is persisted in layouts and watchlists.
+`AssetClass::Perp` means a Hyperliquid HIP-3 perpetual in more than a dozen places (chart
+switching, panels, provider routing, `is_perp` on `venue:TICKER` strings), so exchange perpetuals
+cannot simply reuse it. Venue-qualified keys such as `BTCUSDT BFU Perp` need either a new asset
+class for front-served instruments, or a venue carried by `Security` itself (an optional field,
+compatible with saved data). The parser must read `TICKER VENUE YELLOWKEY`, and the key must
+round-trip as the alias the front generates. This decides what every saved key looks like, so it
+is taken before it is built.
+
+## Equity data: how it works and what it costs to use
+
+There is no single source of US equity data. Stocks trade on about sixteen exchanges plus
+off-exchange venues, and the SIP merges them into the consolidated price. Real-time data is
+licensed by exchanges, with fees that depend on who you are and what you do with it (display,
+process, redistribute); data delayed by 15 minutes is much cheaper to share. IEX is the free
+slice, about 2.5% of volume, so IEX-only prices and volumes can differ from the consolidated
+ones. Free and low-cost plans are generally "internal use"; showing the data to other people,
+or serving it from a product, is a separate and much more expensive license.
+
+Checked 2026-11-26 from vendor pages and third-party summaries, which disagree on some prices:
+treat the figures as a guide and confirm with the vendor.
+
+| Vendor | What it is | Notes |
+|---|---|---|
+| Alpaca | broker data API | [Free: real-time IEX only](https://alpaca.markets/docs/market-data); consolidated real-time is paid; [free users can pull consolidated history older than 15 minutes](https://forum.alpaca.markets/t/cant-read-spy-minutes/14293) |
+| Tiingo | aggregator, strongest on daily history | [Free, Power and Commercial plans are internal use only](https://api.tiingo.com/products/iex-api); intraday is IEX only; a business tier mentions redistribution, with [ambiguous terms](https://api.tiingo.com/products/forex-api) |
+| Massive (formerly Polygon) | aggregator | [Rebranded October 2025](https://apicostcalc.com/blog/polygon-massive-rebrand-api-pricing.html); roughly $29 to $199 a month per asset class, real-time on the upper tiers; redistribution is custom |
+| Databento | normalized exchange feeds | Speaks the format Coinlake emits; [usage-priced history from about $0.40 per GB](https://databento.com/catalog/us-equities); Nasdaq feeds carry exchange fees, but a ["US Equities Mini" bundle has none](https://prnewswire.com/news-releases/databento-launches-the-industrys-first-us-equities-bundle-with-zero-license-fees-301960067.html) |
+| Yahoo | free endpoints behind the current adapter | [Libraries built on it say personal use only](https://raw.githubusercontent.com/ranaroussi/yfinance/main/README.md); unofficial; terms can change without notice |
+
+Three questions decide the equity path, and none needs TradFi expertise: who sees the data
+(only the owner, or other people), what is needed from stocks (daily history is cheap and
+plentiful; real-time and intraday depth is where exchange fees start), and whether to store
+the data as with crypto or fetch it per request. Until they are answered, equities stay on the
+existing adapters, and the front's model carries session, adjustment, feed and currency so a
+vendor can plug in later.
+
+## Decisions still open
+
+1. **The key of a listing.** Whether the proposed grammar (`TICKER VENUE YELLOWKEY`, with `Fut`
+   for dated futures) is the one to build. Until it exists, `BTCUSD Curncy` is served by the
+   built-in spot providers, and the BFU perpetuals have no key the command line can type.
+2. **Non-crypto strategy.** Server-side ingest (which raises the Yahoo licensing question) or
+   keeping those adapters in Terminal indefinitely.
+3. **Where the live stack runs.** Phases 3 to 5 need it, and the transient units on the laptop
+   will not do.
+4. **The fate of the `MarketData` trait**: kept as a thin client of the front, or replaced.
+
+## Constraints learned on the way
+
+- A request for the newest bars reads a window grown back from the newest bar, not the symbol's
+  whole history, and both services run with `-m SIZE`: Rayforce keeps decoded copies of
+  compressed columns until its memory budget.
+- Partition pruning works with literal or variable bounds and quoted symbols (`'TIMESTAMP`), not
+  with the `(quote TIMESTAMP)` call form or a cast as a bound of a comparison; this is reported
+  as RayforceDB/rayforce#1742.
+- A symbol that cannot be vouched for (not in the catalog, not served by the front) is checked
+  with the sources before a pane opens for it, and a failing source is an error, never
+  generated bars.

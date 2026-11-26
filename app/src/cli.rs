@@ -95,7 +95,11 @@ async fn run(args: &[String]) -> Result<String> {
 /// One row the front lists.
 #[derive(Debug, Clone, PartialEq)]
 struct Row {
+    /// For display and search (`BFU/BTCUSDT`); never sent to the front, which takes a listing as
+    /// a venue and a symbol.
     id: String,
+    venue: String,
+    symbol: String,
     alias: String,
     first_bar: Option<i64>,
     last_bar: Option<i64>,
@@ -129,7 +133,14 @@ async fn front_view() -> FrontView {
             address,
             rows: rows
                 .into_iter()
-                .map(|l| Row { id: l.id, alias: l.alias, first_bar: l.first_bar, last_bar: l.last_bar })
+                .map(|l| Row {
+                    id: l.id,
+                    venue: l.venue,
+                    symbol: l.symbol,
+                    alias: l.alias,
+                    first_bar: l.first_bar,
+                    last_bar: l.last_bar,
+                })
                 .collect(),
         },
         Err(error) => FrontView::Down { address, error: format!("{error:#}") },
@@ -141,16 +152,34 @@ async fn front_view() -> FrontView {
     FrontView::NotConfigured
 }
 
+/// Where a history request goes.
+#[derive(Debug, Clone, PartialEq)]
+enum Route {
+    /// To the front, by the alias it gives a listing (what a chart's market key is).
+    Alias(String),
+    /// To the front, by listing exactly: the venue and the symbol of one of its rows.
+    Listing { venue: String, symbol: String },
+    /// To the built-in providers.
+    Provider,
+}
+
 #[cfg(feature = "rayforce-history")]
-async fn fetch_from_front(key: &str, tf: Timeframe, end: Option<i64>, limit: usize) -> Result<Vec<Bar>> {
-    match crate::rayforce_history::History::configured()? {
-        Some(history) => history.fetch(key, tf, end, limit).await,
-        None => bail!("data.rayforce is not set in prefs.toml"),
+async fn fetch_from_front(route: &Route, tf: Timeframe, end: Option<i64>, limit: usize) -> Result<Vec<Bar>> {
+    let Some(history) = crate::rayforce_history::History::configured()? else {
+        bail!("data.rayforce is not set in prefs.toml");
+    };
+    match route {
+        Route::Alias(key) => history.fetch(key, tf, end, limit).await,
+        Route::Listing { venue, symbol } => {
+            let listing = crate::rayforce_history::ListingRef { venue: venue.clone(), symbol: symbol.clone() };
+            history.fetch_listing(&listing, tf, end, limit).await
+        }
+        Route::Provider => bail!("not a front route"),
     }
 }
 
 #[cfg(not(feature = "rayforce-history"))]
-async fn fetch_from_front(_: &str, _: Timeframe, _: Option<i64>, _: usize) -> Result<Vec<Bar>> {
+async fn fetch_from_front(_: &Route, _: Timeframe, _: Option<i64>, _: usize) -> Result<Vec<Bar>> {
     bail!("this build has no Rayforce client (build with --features rayforce-history)")
 }
 
@@ -249,10 +278,12 @@ fn front_line(front: &FrontView, key: &str, input: &str) -> String {
         FrontView::NotConfigured => "not configured".into(),
         FrontView::Down { address, error } => format!("{address} unreachable: {error}"),
         FrontView::Up { address, rows } => {
-            let lists = |text: &str| rows.iter().any(|r| r.id == text || (!r.alias.is_empty() && r.alias == text));
-            if lists(key) {
+            // The app serves a key the front gives a listing as an alias; a display id is no key.
+            let serves = |text: &str| rows.iter().any(|r| !r.alias.is_empty() && r.alias == text);
+            let lists_id = |text: &str| rows.iter().any(|r| r.id == text);
+            if serves(key) {
                 format!("{address} serves {key:?}")
-            } else if input.trim() != key && lists(input.trim()) {
+            } else if input.trim() != key && lists_id(input.trim()) {
                 format!(
                     "{address} lists {:?}, but the command line turns it into {key:?}, which it does not serve",
                     input.trim()
@@ -336,26 +367,47 @@ fn parse_timeframe(text: &str) -> Result<Timeframe> {
     }
 }
 
+/// Where a history request for `input` goes. The chart holds the key the command line produced
+/// (`chart_key`); the front serves it when it gives a listing that alias. A front listing typed
+/// as its display id is looked up in the front's rows for its venue and symbol (nothing is split),
+/// so the front can be exercised for listings the command line cannot reach.
+fn route_for(front: &FrontView, input: &str, chart_key: &str) -> Route {
+    let FrontView::Up { rows, .. } = front else {
+        return Route::Provider;
+    };
+    if rows.iter().any(|r| !r.alias.is_empty() && r.alias == chart_key) {
+        return Route::Alias(chart_key.to_string());
+    }
+    let input = input.trim();
+    if let Some(row) = rows.iter().find(|r| !r.alias.is_empty() && r.alias == input) {
+        return Route::Alias(row.alias.clone());
+    }
+    match rows.iter().find(|r| r.id == input) {
+        Some(row) => Route::Listing { venue: row.venue.clone(), symbol: row.symbol.clone() },
+        None => Route::Provider,
+    }
+}
+
 async fn history(args: &[String]) -> Result<String> {
     let a = parse_history_args(args)?;
     let front = front_view().await;
-    // The chart holds the key the command line produced. A front listing typed verbatim is also
-    // tried, so the front can be exercised for listings the command line cannot reach.
     let chart_key = tr_data::security(&a.key).key();
-    let front_serves = |text: &str| match &front {
-        FrontView::Up { rows, .. } => rows.iter().any(|r| r.id == text || (!r.alias.is_empty() && r.alias == text)),
-        _ => false,
-    };
-    let (source, key, bars) = if front_serves(&chart_key) {
-        let source = format!("rayforce front {}", front_address(&front));
-        (source, chart_key.clone(), fetch_from_front(&chart_key, a.tf, a.end, a.limit).await)
-    } else if front_serves(&a.key) {
-        let source = format!("rayforce front {} (the listing typed as is)", front_address(&front));
-        (source, a.key.clone(), fetch_from_front(&a.key, a.tf, a.end, a.limit).await)
-    } else {
-        let provider = tr_data::from_env_strict()?;
-        let source = format!("provider {} (no sample fallback)", provider.name());
-        (source, chart_key.clone(), provider.history(&chart_key, a.tf, a.end, a.limit).await)
+    let route = route_for(&front, &a.key, &chart_key);
+    let address = front_address(&front);
+    let (source, key, bars) = match &route {
+        Route::Alias(alias) => {
+            (format!("rayforce front {address}"), alias.clone(), fetch_from_front(&route, a.tf, a.end, a.limit).await)
+        }
+        Route::Listing { venue, symbol } => (
+            format!("rayforce front {address} (the listing typed as is)"),
+            format!("{venue}/{symbol}"),
+            fetch_from_front(&route, a.tf, a.end, a.limit).await,
+        ),
+        Route::Provider => {
+            let provider = tr_data::from_env_strict()?;
+            let source = format!("provider {} (no sample fallback)", provider.name());
+            (source, chart_key.clone(), provider.history(&chart_key, a.tf, a.end, a.limit).await)
+        }
     };
     let bars = bars.map_err(|e| e.context(format!("{source} for {key:?}")))?;
     Ok(history_report(&source, &key, &a, &bars))
@@ -449,18 +501,24 @@ mod tests {
         list.iter().map(|s| s.to_string()).collect()
     }
 
+    /// A row for the display id `VENUE/SYMBOL` (a fixture: the front sends the venue and the
+    /// symbol as columns of their own, and the app never takes the id apart).
+    fn row(id: &str, alias: &str) -> Row {
+        let (venue, symbol) = id.split_once('/').expect("a fixture id");
+        Row {
+            id: id.into(),
+            venue: venue.into(),
+            symbol: symbol.into(),
+            alias: alias.into(),
+            first_bar: None,
+            last_bar: None,
+        }
+    }
+
     fn up(rows: &[(&str, &str)]) -> FrontView {
         FrontView::Up {
             address: "127.0.0.1:5017".into(),
-            rows: rows
-                .iter()
-                .map(|(id, alias)| Row {
-                    id: id.to_string(),
-                    alias: alias.to_string(),
-                    first_bar: None,
-                    last_bar: None,
-                })
-                .collect(),
+            rows: rows.iter().map(|(id, alias)| row(id, alias)).collect(),
         }
     }
 
@@ -517,6 +575,25 @@ mod tests {
     }
 
     #[test]
+    fn a_history_request_goes_where_the_chart_would_send_it() {
+        let front = up(&[("BFU/BTCUSDT", "BTCUSDT BFU Perp"), ("BFU/DOGEUSDT", "")]);
+        // The chart's key is an alias the front gives a listing: by alias.
+        assert_eq!(route_for(&front, "BTCUSDT BFU Perp", "BTCUSDT BFU Perp"), Route::Alias("BTCUSDT BFU Perp".into()));
+        // A listing typed as its display id: looked up in the rows for its venue and symbol.
+        assert_eq!(
+            route_for(&front, "BFU/DOGEUSDT", "BFUDOGEUSDT US Equity"),
+            Route::Listing { venue: "BFU".into(), symbol: "DOGEUSDT".into() }
+        );
+        // An id is never taken apart: a string that is no row's id or alias goes to the providers.
+        assert_eq!(route_for(&front, "BFU/NOPE", "BFUNOPE US Equity"), Route::Provider);
+        assert_eq!(route_for(&front, "AAPL", "AAPL US Equity"), Route::Provider);
+        // Without a front there is only the providers.
+        assert_eq!(route_for(&FrontView::NotConfigured, "BFU/DOGEUSDT", "x"), Route::Provider);
+        let down = FrontView::Down { address: "a:1".into(), error: "refused".into() };
+        assert_eq!(route_for(&down, "BTCUSDT BFU Perp", "BTCUSDT BFU Perp"), Route::Provider);
+    }
+
+    #[test]
     fn an_unreachable_front_is_reported_not_hidden() {
         let front = FrontView::Down { address: "127.0.0.1:1".into(), error: "connection refused".into() };
         let out = resolve_report("BTCUSD", &front);
@@ -555,18 +632,13 @@ mod tests {
     #[test]
     fn listings_can_be_filtered_by_id_or_alias() {
         let rows = vec![
-            Row {
-                id: "BFU/BTCUSDT".into(),
-                alias: "BTCUSD Curncy".into(),
-                first_bar: Some(946_684_800),
-                last_bar: None,
-            },
-            Row { id: "BFU/ETHUSDT".into(), alias: String::new(), first_bar: None, last_bar: None },
+            Row { first_bar: Some(946_684_800), ..row("BFU/BTCUSDT", "BTCUSDT BFU Perp") },
+            row("BFU/ETHUSDT", ""),
         ];
         let all = listings_report("a:1", &rows, "");
         assert!(all.contains("2 of 2"), "{all}");
         assert!(all.contains("2000-01-01 .. -"), "{all}");
-        let one = listings_report("a:1", &rows, "curncy");
+        let one = listings_report("a:1", &rows, "perp");
         assert!(one.contains("1 of 2") && one.contains("BTCUSDT") && !one.contains("ETHUSDT"), "{one}");
     }
 
