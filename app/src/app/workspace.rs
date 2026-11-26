@@ -1097,6 +1097,7 @@ impl TerminalApp {
         let controls_left = tabs_right - ctrl_w;
         let tabs_right = if controls_fit { controls_left - 10.0 } else { tabs_right };
         let press = ui.input(|i| if i.pointer.primary_pressed() { i.pointer.press_origin() } else { None });
+        let mut over_close = false;
         let mut x = strip.left() + 4.0;
         let n = g.panes.len().max(1) as f32;
         let max_w = ((tabs_right - x) / n - 2.0).clamp(54.0, 220.0);
@@ -1149,6 +1150,7 @@ impl TerminalApp {
             if is_active || resp.hovered() {
                 let cr = ui.interact(close, Id::new(("tab-close", pid)), Sense::click());
                 if cr.hovered() {
+                    over_close = true;
                     tp.rect_filled(close, 4, theme::control_hover());
                 }
                 let c = close.center();
@@ -1208,8 +1210,8 @@ impl TerminalApp {
             self.drag = Some(super::Drag { pane: active, origin: p, active: false });
         }
         let strip_hover = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| strip.contains(p) && p.x < tabs_right);
-        if strip_hover && self.drag.is_none() {
-            ui.ctx().set_cursor_icon(CursorIcon::Grab);
+        if let Some(icon) = strip_cursor(over_close, strip_hover, self.drag.is_some()) {
+            ui.ctx().set_cursor_icon(icon);
         }
 
         // Group buttons.
@@ -1531,6 +1533,21 @@ impl TerminalApp {
 }
 
 /// Shared tab / pane options menu.
+/// The cursor over a group's tab strip: a pointing hand over a close button (it is clicked, not
+/// dragged), the grab hand elsewhere on the strip (a tab or the empty part picks the pane up),
+/// and none while a drag is under way, which sets its own.
+fn strip_cursor(over_close: bool, over_strip: bool, dragging: bool) -> Option<CursorIcon> {
+    if dragging {
+        None
+    } else if over_close {
+        Some(CursorIcon::PointingHand)
+    } else if over_strip {
+        Some(CursorIcon::Grab)
+    } else {
+        None
+    }
+}
+
 fn tab_menu(ui: &mut Ui, pid: PaneId, link: Option<Link>, cmds: &mut Vec<GroupCmd>) {
     ui.set_min_width(200.0);
     for (label, zone) in [("Split Right", Zone::Right), ("Split Down", Zone::Bottom)] {
@@ -1583,6 +1600,18 @@ mod tests {
     fn groups(n: &Node) -> (Rect, Vec<crate::dock::Group>) {
         let area = Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 600.0));
         (area, n.layout(area, 6.0).0)
+    }
+
+    #[test]
+    fn the_close_button_shows_a_hand_not_the_grab_cursor() {
+        // Over the close button: it is clicked, not dragged.
+        assert_eq!(strip_cursor(true, true, false), Some(CursorIcon::PointingHand));
+        // Elsewhere on the strip, a tab or the empty part picks the pane up.
+        assert_eq!(strip_cursor(false, true, false), Some(CursorIcon::Grab));
+        // Off the strip nothing is set, and during a drag the drag's own cursor stands.
+        assert_eq!(strip_cursor(false, false, false), None);
+        assert_eq!(strip_cursor(true, true, true), None);
+        assert_eq!(strip_cursor(false, true, true), None);
     }
 
     #[test]
