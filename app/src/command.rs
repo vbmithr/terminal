@@ -5,10 +5,12 @@
 //! Hyperliquid HIP-3 perps go by their venue key (`xyz:AAPL`), and `AAPL PERP` opens the perp
 //! linked to a security.
 
+use std::collections::HashSet;
+
 use tr_chart::drawings::Tool;
 use tr_chart::scene::ChartType;
 pub use tr_core::indicators::registry::Spec as IndicatorSpec;
-use tr_core::{Security, Timeframe, YellowKey};
+use tr_core::{AssetClass, Security, Timeframe, YellowKey};
 
 /// Indicators on a new chart: the 20 and 50 bar simple moving averages.
 pub fn default_indicators() -> Vec<IndicatorSpec> {
@@ -21,6 +23,24 @@ pub enum Command {
     Symbol(String),
     SymbolFunction(String, Function),
     Function(Function),
+}
+
+/// The market key to check with the sources before a pane is opened for `cmd`, when the app
+/// cannot vouch for it: a symbol that is not in the catalog and has not been checked. A catalog
+/// listing, a perp, and the Congress and News functions (which need no market data) never need it.
+pub fn needs_check(cmd: &Command, verified: &HashSet<String>) -> Option<String> {
+    let symbol = match cmd {
+        Command::Symbol(s) => s,
+        Command::SymbolFunction(_, Function::Congress | Function::News | Function::Perp) => return None,
+        Command::SymbolFunction(s, _) => s,
+        Command::Function(_) => return None,
+    };
+    let sec = tr_data::security(symbol);
+    if sec.class == AssetClass::Perp || tr_core::catalog::by_security(&sec).is_some() {
+        return None;
+    }
+    let key = sec.key();
+    (!verified.contains(&key)).then_some(key)
 }
 
 /// Quick range: span of history plus the interval used to show it (mirrors common charting presets).
@@ -394,6 +414,30 @@ mod tests {
         assert_eq!(parse("YTD"), Some(Command::Function(Function::Range(Range::Ytd))));
         assert_eq!(parse("RANGE 5D"), Some(Command::Function(Function::Range(Range::D5))));
         assert_eq!(Range::Y5.timeframe(), Timeframe::W1);
+    }
+
+    #[test]
+    fn only_a_symbol_the_app_cannot_vouch_for_is_checked_first() {
+        let none = HashSet::new();
+        let sym = |s: &str| Command::Symbol(s.to_string());
+        // Unknown to the catalog: asked of the sources first, under the key the chart would hold.
+        assert_eq!(needs_check(&sym("XXXXX"), &none), Some("XXXXX US Equity".to_string()));
+        assert_eq!(needs_check(&sym("DOGEEE"), &none), Some("DOGEEE US Equity".to_string()));
+        // A catalog listing, a perp, or a symbol already checked opens at once.
+        assert_eq!(needs_check(&sym("AAPL"), &none), None);
+        assert_eq!(needs_check(&sym("BTCUSD"), &none), None);
+        assert_eq!(needs_check(&sym("xyz:AAPL"), &none), None);
+        let checked: HashSet<String> = ["XXXXX US Equity".to_string()].into();
+        assert_eq!(needs_check(&sym("XXXXX"), &checked), None);
+        // A function that carries a symbol is checked unless it needs no market data.
+        let with = |f| Command::SymbolFunction("XXXXX".to_string(), f);
+        assert!(needs_check(&with(Function::Options), &none).is_some());
+        assert!(needs_check(&with(Function::OrderBook(None)), &none).is_some());
+        assert_eq!(needs_check(&with(Function::Congress), &none), None);
+        assert_eq!(needs_check(&with(Function::News), &none), None);
+        assert_eq!(needs_check(&with(Function::Perp), &none), None);
+        // A function alone has no symbol.
+        assert_eq!(needs_check(&Command::Function(Function::LogScale), &none), None);
     }
 
     #[test]

@@ -60,6 +60,11 @@ pub enum Request {
         tf: Timeframe,
         limit: usize,
     },
+    /// Whether the sources know `symbol` at all (a daily bar or two), asked before the interface
+    /// opens a pane for a symbol it cannot vouch for.
+    CheckSymbol {
+        symbol: String,
+    },
     /// Prepend older history to `existing`.
     MoreHistory {
         pane: PaneId,
@@ -166,6 +171,11 @@ pub enum Response {
         pane: PaneId,
         generation: u64,
         error: String,
+    },
+    /// The answer to [`Request::CheckSymbol`]: why the sources have nothing for it, or none.
+    SymbolChecked {
+        symbol: String,
+        error: Option<String>,
     },
     Indicators {
         pane: PaneId,
@@ -569,6 +579,14 @@ async fn handle(s: &Arc<Shared>, req: Request) {
                     s.send(Response::HistoryError { pane, generation, error: format!("{e:#}") });
                 }
             }
+        }
+        Request::CheckSymbol { symbol } => {
+            let error = match s.chart_history(&symbol, Timeframe::D1, None, 2).await {
+                Ok(bars) if !bars.is_empty() => None,
+                Ok(_) => Some("no data".to_string()),
+                Err(e) => Some(format!("{e:#}")),
+            };
+            s.send(Response::SymbolChecked { symbol, error });
         }
         Request::MoreHistory { pane, generation, symbol, tf, existing, limit } => {
             // Page from the worker's copy (it may hold newer live bars than the UI's).
@@ -1043,6 +1061,55 @@ mod tests {
             }
             Some(rx)
         }
+    }
+
+    /// A source that knows `known` and no other symbol, as a real one answers a mistyped ticker.
+    struct KnowsOne {
+        known: &'static str,
+    }
+
+    #[async_trait::async_trait]
+    impl tr_data::MarketData for KnowsOne {
+        fn name(&self) -> &str {
+            "knows-one"
+        }
+        async fn history(&self, symbol: &str, _: Timeframe, _: Option<i64>, _: usize) -> anyhow::Result<Vec<Bar>> {
+            if symbol == self.known {
+                Ok(vec![Bar::new(0, 1.0, 1.0, 1.0, 1.0, 1.0), Bar::new(86_400, 1.0, 2.0, 1.0, 2.0, 1.0)])
+            } else {
+                anyhow::bail!("knows-one {symbol}: HTTP 404 Not Found")
+            }
+        }
+    }
+
+    /// The answer to a check of `symbol` against a source that knows only `KNOWN`.
+    async fn checked(symbol: &str) -> Option<String> {
+        let (out, rx) = mpsc::channel();
+        let s = Arc::new(Shared {
+            provider: Arc::new(KnowsOne { known: "KNOWN US Equity" }),
+            series: Default::default(),
+            sources: Default::default(),
+            #[cfg(all(feature = "rayforce-history", not(target_arch = "wasm32")))]
+            rayforce: None,
+            db: Mutex::new(Db::open_in_memory().unwrap()),
+            out,
+            ctx: egui::Context::default(),
+        });
+        handle(&s, Request::CheckSymbol { symbol: symbol.to_string() }).await;
+        match rx.try_recv() {
+            Ok(Response::SymbolChecked { symbol: answered, error }) => {
+                assert_eq!(answered, symbol, "the answer names the symbol it is for");
+                error
+            }
+            _ => panic!("no SymbolChecked answer for {symbol}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_symbol_the_sources_do_not_know_is_reported_before_any_pane_opens() {
+        assert_eq!(checked("KNOWN US Equity").await, None);
+        let error = checked("XXXXX US Equity").await.expect("an unknown symbol has no data");
+        assert!(error.contains("HTTP 404"), "the source's own reason reaches the status bar: {error}");
     }
 
     /// A worker on `SourceChanges` with pane 1 loading `BTCUSD Curncy`, and its responses.

@@ -256,6 +256,16 @@ impl TerminalApp {
 
     /// The Bloomberg command line, drawn as a rounded macOS search field.
     fn command_field(&mut self, ui: &mut Ui, field: Rect) -> bool {
+        // A click on a dropdown row is decided here, before anything else: a click takes the
+        // field's focus in the frame it completes, and the dropdown is not drawn without focus.
+        let (pressed, released, pointer) =
+            ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_released(), i.pointer.interact_pos()));
+        if let Some(key) = self.dropdown_pick.update(pressed, released, pointer) {
+            self.cmd.clear();
+            self.suggestion = None;
+            self.execute(&key);
+            self.focus_cmd = true;
+        }
         let suggestions = self.suggestions();
         // Claim navigation keys for the dropdown before the text field sees them.
         let (sel_down, sel_up, complete) = if suggestions.is_empty() {
@@ -401,8 +411,12 @@ impl TerminalApp {
             self.cmd_hist_pos = Some(pos);
             self.cmd = self.cmd_history[pos].clone();
         }
-        if focused && !self.cmd.is_empty() {
+        // Drawn while the field has focus, and while a press on a row is held, so the list does
+        // not disappear under the pointer between the press and the release.
+        if (focused || self.dropdown_pick.held()) && !self.cmd.is_empty() {
             self.dropdown(ui.ctx(), field, &suggestions);
+        } else {
+            self.dropdown_pick.clear_if_idle();
         }
         focused
     }
@@ -426,7 +440,7 @@ impl TerminalApp {
         if hits.is_empty() {
             return;
         }
-        let mut clicked = None;
+        let mut drawn = Vec::with_capacity(hits.len());
         let width = below.width().clamp(420.0, 680.0);
         let shown = anim::ease_out(anim::appear(ctx, Id::new("cmd-suggestions-in"), 0.18));
         egui::Area::new(Id::new("cmd-suggestions"))
@@ -444,7 +458,8 @@ impl TerminalApp {
                         ui.set_width(width);
                         let glider = widgets::Glider::new(ui, Id::new("cmd-suggestions-sel"));
                         for (i, h) in hits.iter().enumerate() {
-                            let (r, resp) = ui.allocate_exact_size(vec2(width, 26.0), Sense::click());
+                            let (r, resp) = ui.allocate_exact_size(vec2(width, 26.0), Sense::hover());
+                            drawn.push((r, h.key.clone()));
                             if self.suggestion == Some(i) {
                                 glider.on(ui, r);
                             }
@@ -471,9 +486,6 @@ impl TerminalApp {
                             if resp.hovered() {
                                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                             }
-                            if resp.clicked() {
-                                clicked = Some(h.key.clone());
-                            }
                         }
                         ui.add_space(2.0);
                         ui.label(
@@ -487,12 +499,8 @@ impl TerminalApp {
                         );
                     });
             });
-        if let Some(key) = clicked {
-            self.cmd.clear();
-            self.suggestion = None;
-            self.execute(&key);
-            self.focus_cmd = true;
-        }
+        // The click itself is decided in `command_field` from these rows.
+        self.dropdown_pick.set_rows(drawn);
     }
 
     // ---- sidebar -------------------------------------------------------------------------

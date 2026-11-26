@@ -235,6 +235,11 @@ fn resolve_report(input: &str, front: &FrontView) -> String {
         }
     }
     let _ = writeln!(out, "front      {}", front_line(front, &key, input));
+    let opens = match command::needs_check(&cmd, &std::collections::HashSet::new()) {
+        Some(_) => "after the sources confirm the symbol (a pane opens only if they know it)",
+        None => "at once",
+    };
+    let _ = writeln!(out, "opens      {opens}");
     out
 }
 
@@ -473,6 +478,7 @@ mod tests {
         assert!(out.contains(&format!("{:?}", AssetClass::Equity)), "{out}");
         assert!(out.contains("no entry"), "{out}");
         assert!(out.contains("not configured"), "{out}");
+        assert!(out.contains("after the sources confirm the symbol"), "{out}");
     }
 
     #[test]
@@ -480,6 +486,7 @@ mod tests {
         let out = resolve_report("DOGEUSD", &FrontView::NotConfigured);
         assert!(out.contains("DOGEUSD Curncy"), "{out}");
         assert!(!out.contains("no entry"), "{out}");
+        assert!(out.contains("opens      at once"), "{out}");
     }
 
     #[test]

@@ -9,12 +9,14 @@
 //!   Treasury yields, Yahoo Finance for FX, indices, futures, ETFs and stocks, or Alpaca for
 //!   US stocks/ETFs when `APCA_API_KEY_ID` + `APCA_API_SECRET_KEY` are set.
 //!
-//! The router is wrapped in [`Fallback`], which serves sample data if a source is
-//! unreachable, so the terminal always has something to draw.
+//! The router is wrapped in [`Fallback`]. A source that fails is an error the interface shows:
+//! bars, quotes and the yield curve are never replaced by generated ones, since they carry no
+//! mark of being generated. Option chains and order books, which do carry one
+//! (`simulated`), may be simulated where no real one exists.
 //!
 //! The browser build (`wasm32`) can only reach sources that allow cross-origin requests:
-//! [`for_browser`] serves crypto market data through [`web::WebMarkets`] and sample data for
-//! the rest.
+//! [`for_browser`] serves crypto market data through [`web::WebMarkets`] and, by an explicit
+//! choice ([`Fallback::with_sample_bars`]), sample data for the rest.
 //!
 //! Live ticks will come over IPC from the Rayforce service, not from these HTTP sources: only
 //! the offline sample provider simulates them ([`MarketData::live`]).
@@ -296,17 +298,30 @@ pub trait MarketData: Send + Sync {
 
 pub type Provider = Arc<dyn MarketData>;
 
-/// Serves from `primary`, falling back to sample data on error.
+/// Serves from `primary`. Where the answer carries its own mark of being simulated (an option
+/// chain, an order book), a failing source may be replaced by a simulation. Bars, quotes and the
+/// yield curve carry none, so by default a failing source is an error, never generated data:
+/// `DOGEEE` is not a market and must not draw as one.
 pub struct Fallback<P> {
     primary: P,
     sample: sample::SampleProvider,
     name: String,
+    /// Whether bars, quotes and the yield curve may be replaced by generated ones. Only the
+    /// browser build, where most sources are blocked, says yes.
+    sample_bars: bool,
 }
 
 impl<P: MarketData> Fallback<P> {
     pub fn new(primary: P) -> Self {
         let name = primary.name().to_string();
-        Self { primary, sample: sample::SampleProvider::default(), name }
+        Self { primary, sample: sample::SampleProvider::default(), name, sample_bars: false }
+    }
+
+    /// Also replace failing bars, quotes and yield curves by generated ones, which nothing on
+    /// the chart marks as generated.
+    pub fn with_sample_bars(mut self) -> Self {
+        self.sample_bars = true;
+        self
     }
 }
 
@@ -320,7 +335,7 @@ impl<P: MarketData> MarketData for Fallback<P> {
         match self.primary.history(symbol, tf, end, limit).await {
             Ok(b) => Ok(b),
             // Paging older history: never splice sample bars onto real ones. Perps never get them.
-            Err(e) if end.is_some() || is_perp(symbol) => Err(e),
+            Err(e) if !self.sample_bars || end.is_some() || is_perp(symbol) => Err(e),
             Err(e) => {
                 tracing::warn!("{} history {symbol} {tf} failed, using sample data: {e:#}", self.name);
                 self.sample.history(symbol, tf, end, limit).await
@@ -330,17 +345,18 @@ impl<P: MarketData> MarketData for Fallback<P> {
 
     async fn quotes(&self, symbols: &[String]) -> Result<Vec<Quote>> {
         match self.primary.quotes(symbols).await {
-            // If the primary produced nothing at all (offline), serve sample quotes rather
-            // than an empty panel; partial results are never mixed with synthetic prices. Perps
-            // are never filled in.
+            // With sample bars allowed: if the primary produced nothing at all (offline), serve
+            // sample quotes rather than an empty panel; partial results are never mixed with
+            // synthetic prices. Perps are never filled in.
             Ok(mut q) => {
                 let missing: Vec<String> =
                     symbols.iter().filter(|s| !is_perp(s) && !q.iter().any(|x| &x.symbol == *s)).cloned().collect();
-                if !missing.is_empty() && q.is_empty() {
+                if self.sample_bars && !missing.is_empty() && q.is_empty() {
                     q.extend(self.sample.quotes(&missing).await.unwrap_or_default());
                 }
                 Ok(q)
             }
+            Err(e) if !self.sample_bars => Err(e),
             Err(e) => {
                 tracing::warn!("{} quotes failed, using sample data: {e:#}", self.name);
                 let listed: Vec<String> = symbols.iter().filter(|s| !is_perp(s)).cloned().collect();
@@ -383,6 +399,7 @@ impl<P: MarketData> MarketData for Fallback<P> {
     async fn yield_curves(&self) -> Result<YieldCurves> {
         match self.primary.yield_curves().await {
             Ok(c) => Ok(c),
+            Err(e) if !self.sample_bars => Err(e),
             Err(e) => {
                 tracing::warn!("{} yield curve failed, using sample data: {e:#}", self.name);
                 self.sample.yield_curves().await
@@ -456,7 +473,7 @@ pub fn from_env_strict() -> Result<Provider> {
 pub fn for_browser(offline: bool) -> Provider {
     if !offline {
         match web::WebMarkets::new() {
-            Ok(markets) => return Arc::new(Fallback::new(markets)),
+            Ok(markets) => return Arc::new(Fallback::new(markets).with_sample_bars()),
             Err(e) => tracing::warn!("crypto sources unavailable, using sample data: {e:#}"),
         }
     }
@@ -522,8 +539,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn fallback_serves_sample_data() {
-        let p = Fallback::new(Broken);
+    async fn the_browser_fallback_serves_sample_data() {
+        let p = Fallback::new(Broken).with_sample_bars();
         let bars = p.history("AAPL", Timeframe::D1, None, 100).await.unwrap();
         assert_eq!(bars.len(), 100);
         let q = p.quotes(&["AAPL".into()]).await.unwrap();
@@ -533,12 +550,28 @@ mod tests {
         assert_eq!(p.name(), "broken");
     }
 
+    /// A source that fails is an error, not generated bars: a mistyped ticker must not draw as a
+    /// market. Only what carries its own mark of being simulated is simulated.
+    #[tokio::test]
+    async fn an_unreachable_source_is_an_error_not_generated_data() {
+        let p = Fallback::new(Broken);
+        let e = p.history("DOGEEE US Equity", Timeframe::D1, None, 100).await.unwrap_err();
+        assert_eq!(format!("{e:#}"), "offline", "the source's own error reaches the interface");
+        assert!(p.history("DOGEEE US Equity", Timeframe::D1, Some(1_700_000_000), 100).await.is_err());
+        assert!(p.quotes(&["DOGEEE US Equity".into()]).await.is_err());
+        assert!(p.yield_curves().await.is_err());
+        // An option chain and an order book say they are simulated, so they may be.
+        assert!(p.options("AAPL US Equity", None).await.unwrap().simulated);
+        assert!(p.order_book("AAPL US Equity", 10).await.unwrap().simulated);
+        assert_eq!(p.name(), "broken");
+    }
+
     /// A HIP-3 perp without a configured provider has no sample substitute: no
     /// sample bars, quotes or books when a source fails, and none in offline sample mode.
     #[tokio::test]
     async fn perps_never_get_stand_in_data() {
         assert!(is_perp("xyz:AAPL") && is_perp("XYZ:aapl") && !is_perp("AAPL US Equity") && !is_perp("BTCUSD Curncy"));
-        let p = Fallback::new(Broken);
+        let p = Fallback::new(Broken).with_sample_bars();
         assert!(p.history("xyz:AAPL", Timeframe::D1, None, 10).await.is_err());
         assert!(p.order_book("xyz:AAPL", 10).await.is_err());
         let q = p.quotes(&["xyz:AAPL".into(), "AAPL US Equity".into()]).await.unwrap();

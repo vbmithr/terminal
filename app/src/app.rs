@@ -5,6 +5,7 @@
 //! content) and `settings_view` (preferences UI).
 
 mod chrome;
+mod dropdown;
 mod hotkeys_view;
 mod options_view;
 mod palette_view;
@@ -13,7 +14,7 @@ mod settings_view;
 mod theming;
 mod workspace;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use egui::{Color32, Event, Key, Modifiers, Rect, Ui, UiBuilder, pos2, vec2};
@@ -427,6 +428,14 @@ pub struct TerminalApp {
     /// Query typed in the command line awaiting a debounced network search.
     search_pending: Option<(String, Instant)>,
     suggestion: Option<usize>,
+    /// A command waiting for the sources to say they know its symbol, and that symbol's key. The
+    /// last one typed is the only one that goes ahead.
+    pending_nav: Option<(String, Command)>,
+    /// Pointer picks in the command line's dropdown, decided outside the dropdown's own widgets:
+    /// a click takes the text field's focus, which is what draws the rows, as it completes.
+    dropdown_pick: dropdown::DropdownPick,
+    /// Keys the sources have answered for this session, so they are not asked again.
+    verified: HashSet<String>,
 
     cmd: String,
     cmd_history: Vec<String>,
@@ -598,6 +607,9 @@ impl TerminalApp {
             net_hits: (String::new(), Vec::new()),
             search_pending: None,
             suggestion: None,
+            pending_nav: None,
+            dropdown_pick: Default::default(),
+            verified: HashSet::new(),
             cmd: String::new(),
             cmd_history: Vec::new(),
             cmd_hist_pos: None,
@@ -732,6 +744,15 @@ impl TerminalApp {
     }
 
     fn dispatch(&mut self, cmd: Command) {
+        // A symbol the app cannot vouch for opens nothing until the sources say they know it: a
+        // mistyped ticker must not take over a pane (or open one) to show an error.
+        if let Some(key) = command::needs_check(&cmd, &self.verified).filter(|key| !self.worker.has_chart_history(key))
+        {
+            self.status = format!("Checking {key}…");
+            self.worker.send(Request::CheckSymbol { symbol: key.clone() });
+            self.pending_nav = Some((key, cmd));
+            return;
+        }
         match cmd {
             Command::Symbol(s) => self.open_security(&s),
             Command::SymbolFunction(s, Function::Congress) => {
@@ -1031,6 +1052,18 @@ impl TerminalApp {
                 Response::Status(s) => self.status = s,
                 Response::Curves(c) => self.curves = Some(c),
                 Response::SearchHits { query, hits } => self.net_hits = (query, hits),
+                Response::SymbolChecked { symbol, error } => {
+                    // Only the last symbol typed goes ahead; an older answer is dropped.
+                    if let Some((_, cmd)) = self.pending_nav.take_if(|(key, _)| *key == symbol) {
+                        match error {
+                            None => {
+                                self.verified.insert(symbol);
+                                self.dispatch(cmd);
+                            }
+                            Some(error) => self.status = format!("No data for {symbol}: {error}"),
+                        }
+                    }
+                }
                 Response::CongressRefreshed(summary) => {
                     self.congress_status = summary.to_string();
                     self.congress_checked = Some(chrono::Local::now());
