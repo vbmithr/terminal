@@ -4,6 +4,8 @@
 mod anim;
 mod app;
 mod chart_view;
+#[cfg(not(target_arch = "wasm32"))]
+mod cli;
 mod command;
 mod congress_view;
 mod dock;
@@ -67,6 +69,11 @@ fn main() {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
+    // `terminal cli …` answers from a shell, without the window.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(code) = cli::try_run(&args) {
+        std::process::exit(code);
+    }
     let t0 = Instant::now();
     tracing_subscriber::fmt()
         .with_env_filter(

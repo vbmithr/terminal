@@ -1,0 +1,579 @@
+//! `terminal cli <command>`: the app's own resolution and data paths, without the window.
+//!
+//! It answers "what does this typed command become?" and "what does this source say?" with the
+//! code the app runs, reading the same preferences and environment, so a surprising chart can be
+//! reproduced and checked from a shell. Each command prints plain text; a failure prints
+//! `error: …` and exits 1, a usage mistake exits 2.
+//!
+//! `history` uses the provider *without* its sample-data fallback: a symbol the sources do not
+//! know is an error here, as it should be everywhere.
+
+use std::fmt::Write as _;
+
+use anyhow::{Result, bail};
+use tr_core::{Bar, Timeframe, catalog};
+use tr_data::SearchHit;
+
+use crate::command::{self, Command, Function};
+use crate::markets_view;
+
+const USAGE: &str = "usage: terminal cli <command> [args]
+
+  config                       what the app is configured with
+  resolve <input…>             what a typed command becomes, and whether the Rayforce front serves it
+  search <query…> [--net]      the dropdown's suggestions; --net adds the provider's own search
+  history <key> [tf] [--limit N] [--end UNIX] [--rows N]
+                               a page of bars from the source the chart would use (no sample fallback)
+  listings [query]             what the Rayforce front lists, with coverage
+  describe                     what the Rayforce front says it is, and whether its upstreams answer
+
+The Rayforce commands need a build with `--features rayforce-history` and `data.rayforce` in prefs.toml.";
+
+/// A usage mistake, reported with the usage text and exit status 2.
+#[derive(Debug)]
+struct Usage(String);
+
+impl std::fmt::Display for Usage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Usage {}
+
+/// Run the CLI when `args` (the arguments after the program name) start with `cli`; `None` means
+/// the app should start as usual. The result is the process exit status.
+pub fn try_run(args: &[String]) -> Option<i32> {
+    if args.first().map(String::as_str) != Some("cli") {
+        return None;
+    }
+    tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()))
+        .init();
+    let runtime = match tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build() {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("error: cannot start the runtime: {error}");
+            return Some(1);
+        }
+    };
+    Some(match runtime.block_on(run(&args[1..])) {
+        Ok(out) => {
+            print!("{out}");
+            0
+        }
+        Err(error) if error.is::<Usage>() => {
+            eprintln!("{error}\n\n{USAGE}");
+            2
+        }
+        Err(error) => {
+            eprintln!("error: {error:#}");
+            1
+        }
+    })
+}
+
+async fn run(args: &[String]) -> Result<String> {
+    let Some((name, rest)) = args.split_first() else {
+        return Err(Usage("missing command".into()).into());
+    };
+    match name.as_str() {
+        "help" | "--help" | "-h" => Ok(format!("{USAGE}\n")),
+        "config" => Ok(config_report()),
+        "resolve" => resolve(rest).await,
+        "search" => search(rest).await,
+        "history" => history(rest).await,
+        "listings" => listings(rest).await,
+        "describe" => describe().await,
+        other => Err(Usage(format!("unknown command: {other}")).into()),
+    }
+}
+
+// ---- what the Rayforce front says (the only part that needs the client) ---------------------
+
+/// One row the front lists.
+#[derive(Debug, Clone, PartialEq)]
+struct Row {
+    id: String,
+    alias: String,
+    first_bar: Option<i64>,
+    last_bar: Option<i64>,
+}
+
+/// What asking the front gave.
+#[derive(Debug)]
+enum FrontView {
+    /// No `data.rayforce`, or a build without the client.
+    NotConfigured,
+    Down {
+        address: String,
+        error: String,
+    },
+    Up {
+        address: String,
+        rows: Vec<Row>,
+    },
+}
+
+#[cfg(feature = "rayforce-history")]
+async fn front_view() -> FrontView {
+    let history = match crate::rayforce_history::History::configured() {
+        Ok(Some(history)) => history,
+        Ok(None) => return FrontView::NotConfigured,
+        Err(error) => return FrontView::Down { address: "(prefs.toml)".into(), error: format!("{error:#}") },
+    };
+    let address = history.address();
+    match history.listing_rows().await {
+        Ok(rows) => FrontView::Up {
+            address,
+            rows: rows
+                .into_iter()
+                .map(|l| Row { id: l.id, alias: l.alias, first_bar: l.first_bar, last_bar: l.last_bar })
+                .collect(),
+        },
+        Err(error) => FrontView::Down { address, error: format!("{error:#}") },
+    }
+}
+
+#[cfg(not(feature = "rayforce-history"))]
+async fn front_view() -> FrontView {
+    FrontView::NotConfigured
+}
+
+#[cfg(feature = "rayforce-history")]
+async fn fetch_from_front(key: &str, tf: Timeframe, end: Option<i64>, limit: usize) -> Result<Vec<Bar>> {
+    match crate::rayforce_history::History::configured()? {
+        Some(history) => history.fetch(key, tf, end, limit).await,
+        None => bail!("data.rayforce is not set in prefs.toml"),
+    }
+}
+
+#[cfg(not(feature = "rayforce-history"))]
+async fn fetch_from_front(_: &str, _: Timeframe, _: Option<i64>, _: usize) -> Result<Vec<Bar>> {
+    bail!("this build has no Rayforce client (build with --features rayforce-history)")
+}
+
+#[cfg(feature = "rayforce-history")]
+async fn describe() -> Result<String> {
+    let Some(history) = crate::rayforce_history::History::configured()? else {
+        bail!("data.rayforce is not set in prefs.toml");
+    };
+    let d = history.describe().await?;
+    let mut out = String::new();
+    let _ = writeln!(out, "front      {} ({})", history.address(), d.service);
+    let _ = writeln!(out, "functions  {}", d.functions.join(" "));
+    for u in &d.upstreams {
+        let _ = writeln!(out, "upstream   {:<8} {:<22} {}", u.name, u.address, u.state);
+    }
+    Ok(out)
+}
+
+#[cfg(not(feature = "rayforce-history"))]
+async fn describe() -> Result<String> {
+    bail!("this build has no Rayforce client (build with --features rayforce-history)")
+}
+
+// ---- commands ------------------------------------------------------------------------------
+
+fn config_report() -> String {
+    let dir = crate::worker::config_dir();
+    let prefs_path = dir.join("prefs.toml");
+    let prefs = crate::prefs::Prefs::load(&prefs_path);
+    let env = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
+    let mut out = String::new();
+    let _ = writeln!(out, "config dir        {}", dir.display());
+    let _ = writeln!(out, "prefs.toml        {}", if prefs_path.exists() { "present" } else { "absent (defaults)" });
+    let _ =
+        writeln!(out, "data.rayforce     {}", prefs.data.rayforce.as_deref().unwrap_or("not set (built-in providers)"));
+    let _ = writeln!(
+        out,
+        "rayforce client   {}",
+        if cfg!(feature = "rayforce-history") { "built in" } else { "not built in (--features rayforce-history)" }
+    );
+    let _ = writeln!(out, "TR_PROVIDER       {}", env("TR_PROVIDER").unwrap_or_else(|| "unset".into()));
+    let alpaca = env("APCA_API_KEY_ID").is_some() && env("APCA_API_SECRET_KEY").is_some();
+    let _ = writeln!(out, "Alpaca keys       {}", if alpaca { "set" } else { "unset" });
+    out
+}
+
+async fn resolve(args: &[String]) -> Result<String> {
+    if args.is_empty() {
+        return Err(Usage("resolve needs what you would type on the command line".into()).into());
+    }
+    let input = args.join(" ");
+    Ok(resolve_report(&input, &front_view().await))
+}
+
+/// What `input` becomes on the command line, and what the front makes of the key it produces.
+fn resolve_report(input: &str, front: &FrontView) -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "input      {input}");
+    let Some(cmd) = command::parse(input) else {
+        let _ = writeln!(out, "command    not a command (HELP lists the functions)");
+        return out;
+    };
+    let _ = writeln!(out, "command    {cmd:?}");
+    let symbol = match &cmd {
+        Command::Symbol(s) | Command::SymbolFunction(s, _) => Some(s.as_str()),
+        Command::Function(_) => None,
+    };
+    let Some(symbol) = symbol else {
+        let _ = writeln!(out, "security   none: a function, not a security");
+        return out;
+    };
+    let sec = tr_data::security(symbol);
+    let key = sec.key();
+    let _ = writeln!(out, "security   key {key:?}, class {:?}", sec.class);
+    match catalog::by_security(&sec) {
+        Some(listing) => {
+            let _ = writeln!(out, "catalog    {} ({})", listing.name, listing.ticker);
+        }
+        None => {
+            let _ =
+                writeln!(out, "catalog    no entry: the app treats it as {} and asks the provider", sec.class.label());
+        }
+    }
+    let _ = writeln!(out, "front      {}", front_line(front, &key, input));
+    out
+}
+
+/// What the front makes of `key` (what the chart holds), and of the raw `input` when different.
+fn front_line(front: &FrontView, key: &str, input: &str) -> String {
+    match front {
+        FrontView::NotConfigured => "not configured".into(),
+        FrontView::Down { address, error } => format!("{address} unreachable: {error}"),
+        FrontView::Up { address, rows } => {
+            let lists = |text: &str| rows.iter().any(|r| r.id == text || (!r.alias.is_empty() && r.alias == text));
+            if lists(key) {
+                format!("{address} serves {key:?}")
+            } else if input.trim() != key && lists(input.trim()) {
+                format!(
+                    "{address} lists {:?}, but the command line turns it into {key:?}, which it does not serve",
+                    input.trim()
+                )
+            } else {
+                format!("{address} does not serve {key:?}")
+            }
+        }
+    }
+}
+
+async fn search(args: &[String]) -> Result<String> {
+    let net = args.iter().any(|a| a == "--net");
+    let query = args.iter().filter(|a| *a != "--net").cloned().collect::<Vec<_>>().join(" ");
+    if query.trim().is_empty() {
+        return Err(Usage("search needs a query".into()).into());
+    }
+    let hits = if net { tr_data::from_env_strict()?.search(query.trim()).await? } else { Vec::new() };
+    Ok(search_report(query.trim(), &hits, net))
+}
+
+/// The dropdown's rows for `query`: catalog, perps, then the provider's own hits.
+fn search_report(query: &str, network: &[SearchHit], net: bool) -> String {
+    let perps: Vec<&str> = tr_core::perps::LINKS.iter().map(|link| link.coin).collect();
+    let mut hits = markets_view::merged_hits(query, network, &perps);
+    hits.truncate(8); // what the dropdown shows
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "{} suggestion(s) for {query:?} ({})",
+        hits.len(),
+        if net { "catalog, perps and the provider's search" } else { "catalog and perps; --net adds the provider" }
+    );
+    for h in &hits {
+        let _ = writeln!(out, "  {:<8} {:<24} {}", h.class.label(), h.key, h.name);
+    }
+    out
+}
+
+/// The arguments of `history`.
+#[derive(Debug, PartialEq)]
+struct HistoryArgs {
+    key: String,
+    tf: Timeframe,
+    limit: usize,
+    end: Option<i64>,
+    rows: usize,
+}
+
+fn parse_history_args(args: &[String]) -> Result<HistoryArgs> {
+    let mut positional = Vec::new();
+    let (mut limit, mut end, mut rows) = (500_usize, None, 5_usize);
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        let mut number = |what: &str| -> Result<i64> {
+            it.next().and_then(|v| v.parse::<i64>().ok()).ok_or_else(|| Usage(format!("{what} needs a number")).into())
+        };
+        match arg.as_str() {
+            "--limit" => {
+                limit = usize::try_from(number("--limit")?).map_err(|_| Usage("--limit is negative".into()))?
+            }
+            "--end" => end = Some(number("--end")?),
+            "--rows" => rows = usize::try_from(number("--rows")?).map_err(|_| Usage("--rows is negative".into()))?,
+            flag if flag.starts_with("--") => return Err(Usage(format!("unknown option: {flag}")).into()),
+            _ => positional.push(arg.as_str()),
+        }
+    }
+    let (key, tf) = match positional.as_slice() {
+        [key] => (*key, Timeframe::default()),
+        [key, tf] => (*key, parse_timeframe(tf)?),
+        _ => return Err(Usage("history takes a key and optionally a timeframe".into()).into()),
+    };
+    Ok(HistoryArgs { key: key.to_string(), tf, limit: limit.clamp(1, 5000), end, rows })
+}
+
+/// A timeframe as the command line spells it (`1H`, `1D`, `5`, `1W`, `1M`).
+fn parse_timeframe(text: &str) -> Result<Timeframe> {
+    match command::parse(text) {
+        Some(Command::Function(Function::Timeframe(tf))) => Ok(tf),
+        _ => Err(Usage(format!("not a timeframe: {text}")).into()),
+    }
+}
+
+async fn history(args: &[String]) -> Result<String> {
+    let a = parse_history_args(args)?;
+    let front = front_view().await;
+    // The chart holds the key the command line produced. A front listing typed verbatim is also
+    // tried, so the front can be exercised for listings the command line cannot reach.
+    let chart_key = tr_data::security(&a.key).key();
+    let front_serves = |text: &str| match &front {
+        FrontView::Up { rows, .. } => rows.iter().any(|r| r.id == text || (!r.alias.is_empty() && r.alias == text)),
+        _ => false,
+    };
+    let (source, key, bars) = if front_serves(&chart_key) {
+        let source = format!("rayforce front {}", front_address(&front));
+        (source, chart_key.clone(), fetch_from_front(&chart_key, a.tf, a.end, a.limit).await)
+    } else if front_serves(&a.key) {
+        let source = format!("rayforce front {} (the listing typed as is)", front_address(&front));
+        (source, a.key.clone(), fetch_from_front(&a.key, a.tf, a.end, a.limit).await)
+    } else {
+        let provider = tr_data::from_env_strict()?;
+        let source = format!("provider {} (no sample fallback)", provider.name());
+        (source, chart_key.clone(), provider.history(&chart_key, a.tf, a.end, a.limit).await)
+    };
+    let bars = bars.map_err(|e| e.context(format!("{source} for {key:?}")))?;
+    Ok(history_report(&source, &key, &a, &bars))
+}
+
+fn front_address(front: &FrontView) -> &str {
+    match front {
+        FrontView::Up { address, .. } | FrontView::Down { address, .. } => address,
+        FrontView::NotConfigured => "",
+    }
+}
+
+fn history_report(source: &str, key: &str, a: &HistoryArgs, bars: &[Bar]) -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "source     {source}");
+    let _ = writeln!(out, "key        {key}");
+    let end = a.end.map_or_else(|| "none".to_string(), |e| format!("{e} ({})", clock(e)));
+    let _ = writeln!(out, "request    {} limit {} end {end}", a.tf.label(), a.limit);
+    match (bars.first(), bars.last()) {
+        (Some(first), Some(last)) => {
+            let _ = writeln!(out, "bars       {}  {} .. {}", bars.len(), clock(first.ts), clock(last.ts));
+        }
+        _ => {
+            let _ = writeln!(out, "bars       0 (the source answered no bars)");
+            return out;
+        }
+    }
+    let _ = writeln!(
+        out,
+        "  {:<17} {:>12} {:>12} {:>12} {:>12} {:>14}",
+        "time (UTC)", "open", "high", "low", "close", "volume"
+    );
+    for b in bars.iter().skip(bars.len().saturating_sub(a.rows)) {
+        let _ = writeln!(
+            out,
+            "  {:<17} {:>12} {:>12} {:>12} {:>12} {:>14}",
+            clock(b.ts),
+            number(b.open),
+            number(b.high),
+            number(b.low),
+            number(b.close),
+            number(b.volume)
+        );
+    }
+    out
+}
+
+async fn listings(args: &[String]) -> Result<String> {
+    let query = args.join(" ");
+    match front_view().await {
+        FrontView::NotConfigured => {
+            bail!("data.rayforce is not set in prefs.toml, or this build has no Rayforce client")
+        }
+        FrontView::Down { address, error } => bail!("{address} unreachable: {error}"),
+        FrontView::Up { address, rows } => Ok(listings_report(&address, &rows, query.trim())),
+    }
+}
+
+fn listings_report(address: &str, rows: &[Row], query: &str) -> String {
+    let q = query.to_ascii_uppercase();
+    let shown: Vec<&Row> = rows
+        .iter()
+        .filter(|r| q.is_empty() || r.id.to_ascii_uppercase().contains(&q) || r.alias.to_ascii_uppercase().contains(&q))
+        .collect();
+    let mut out = String::new();
+    let _ = writeln!(out, "{address}: {} of {} listing(s)", shown.len(), rows.len());
+    for r in shown {
+        let day = |t: Option<i64>| t.map_or_else(|| "-".to_string(), |t| clock(t)[..10].to_string());
+        let _ = writeln!(out, "  {:<18} {:<16} {} .. {}", r.id, r.alias, day(r.first_bar), day(r.last_bar));
+    }
+    out
+}
+
+/// `ts` as `YYYY-MM-DD HH:MM` UTC.
+fn clock(ts: i64) -> String {
+    chrono::DateTime::from_timestamp(ts, 0).map_or_else(|| format!("{ts}?"), |t| t.format("%Y-%m-%d %H:%M").to_string())
+}
+
+/// A price or volume without trailing noise.
+fn number(x: f64) -> String {
+    let s = format!("{x:.6}");
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tr_core::AssetClass;
+
+    fn args(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn up(rows: &[(&str, &str)]) -> FrontView {
+        FrontView::Up {
+            address: "127.0.0.1:5017".into(),
+            rows: rows
+                .iter()
+                .map(|(id, alias)| Row {
+                    id: id.to_string(),
+                    alias: alias.to_string(),
+                    first_bar: None,
+                    last_bar: None,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn the_cli_is_only_for_its_own_word() {
+        assert_eq!(try_run(&args(&[])), None);
+        assert_eq!(try_run(&args(&["--help"])), None);
+        assert_eq!(try_run(&args(&["something"])), None);
+    }
+
+    #[test]
+    fn an_unknown_symbol_resolves_to_an_equity_the_catalog_does_not_know() {
+        let out = resolve_report("DOGEEE", &FrontView::NotConfigured);
+        assert!(out.contains("DOGEEE US Equity"), "{out}");
+        assert!(out.contains(&format!("{:?}", AssetClass::Equity)), "{out}");
+        assert!(out.contains("no entry"), "{out}");
+        assert!(out.contains("not configured"), "{out}");
+    }
+
+    #[test]
+    fn a_catalog_symbol_resolves_to_its_listing() {
+        let out = resolve_report("DOGEUSD", &FrontView::NotConfigured);
+        assert!(out.contains("DOGEUSD Curncy"), "{out}");
+        assert!(!out.contains("no entry"), "{out}");
+    }
+
+    #[test]
+    fn a_function_is_not_a_security() {
+        let out = resolve_report("HELP", &FrontView::NotConfigured);
+        assert!(out.contains("a function, not a security"), "{out}");
+        assert!(resolve_report("", &FrontView::NotConfigured).contains("not a command"));
+    }
+
+    #[test]
+    fn the_front_is_asked_about_the_key_the_chart_would_hold() {
+        let front = up(&[("BFU/BTCUSDT", "BTCUSD Curncy")]);
+        assert!(resolve_report("BTCUSD", &front).contains("serves"), "an alias is served");
+        assert!(
+            resolve_report("BTCUSD", &front).contains("127.0.0.1:5017 serves"),
+            "{}",
+            resolve_report("BTCUSD", &front)
+        );
+        let out = resolve_report("ETHUSD", &front);
+        assert!(out.contains("does not serve"), "{out}");
+    }
+
+    #[test]
+    fn a_listing_id_cannot_be_typed_and_the_report_says_so() {
+        let front = up(&[("BFU/DOGEUSDT", "")]);
+        let out = resolve_report("BFU/DOGEUSDT", &front);
+        assert!(out.contains("lists \"BFU/DOGEUSDT\", but the command line turns it into"), "{out}");
+    }
+
+    #[test]
+    fn an_unreachable_front_is_reported_not_hidden() {
+        let front = FrontView::Down { address: "127.0.0.1:1".into(), error: "connection refused".into() };
+        let out = resolve_report("BTCUSD", &front);
+        assert!(out.contains("unreachable: connection refused"), "{out}");
+    }
+
+    #[test]
+    fn history_arguments_are_a_key_a_timeframe_and_options() {
+        let a = parse_history_args(&args(&["BTCUSD", "1H", "--limit", "20", "--rows", "3"])).expect("parse");
+        assert_eq!(a, HistoryArgs { key: "BTCUSD".into(), tf: Timeframe::H1, limit: 20, end: None, rows: 3 });
+        let a = parse_history_args(&args(&["AAPL", "--end", "1700000000"])).expect("parse");
+        assert_eq!((a.tf, a.end, a.limit), (Timeframe::default(), Some(1_700_000_000), 500));
+        for bad in [&["AAPL", "NOPE"][..], &["AAPL", "1H", "extra"], &[], &["AAPL", "--limit"], &["AAPL", "--wat"]] {
+            assert!(parse_history_args(&args(bad)).unwrap_err().is::<Usage>(), "{bad:?}");
+        }
+        let a = parse_history_args(&args(&["AAPL", "--limit", "99999"])).expect("parse");
+        assert_eq!(a.limit, 5000, "the limit is clamped to what a front answers");
+    }
+
+    #[test]
+    fn a_history_report_shows_the_source_and_the_last_rows() {
+        let a = HistoryArgs { key: "X".into(), tf: Timeframe::H1, limit: 500, end: None, rows: 2 };
+        let bars: Vec<Bar> =
+            (0..4).map(|i| Bar::new(1_789_732_800 + i * 3600, 1.0, 2.0, 0.5, 1.5 + i as f64, 10.0)).collect();
+        let out = history_report("rayforce front 127.0.0.1:5017", "BTCUSD Curncy", &a, &bars);
+        assert!(out.contains("source     rayforce front 127.0.0.1:5017"), "{out}");
+        assert!(out.contains("bars       4  2026-09-18 12:00 .. 2026-09-18 15:00"), "{out}");
+        assert!(out.contains("\n  2026-09-18 14:00 "), "the third bar is a row: {out}");
+        assert!(out.contains("\n  2026-09-18 15:00 "), "the last bar is a row: {out}");
+        assert!(!out.contains("\n  2026-09-18 12:00 "), "only the last two rows are listed: {out}");
+        assert!(out.contains("4.5"), "{out}");
+        let none = history_report("p", "K", &a, &[]);
+        assert!(none.contains("the source answered no bars"), "{none}");
+    }
+
+    #[test]
+    fn listings_can_be_filtered_by_id_or_alias() {
+        let rows = vec![
+            Row {
+                id: "BFU/BTCUSDT".into(),
+                alias: "BTCUSD Curncy".into(),
+                first_bar: Some(946_684_800),
+                last_bar: None,
+            },
+            Row { id: "BFU/ETHUSDT".into(), alias: String::new(), first_bar: None, last_bar: None },
+        ];
+        let all = listings_report("a:1", &rows, "");
+        assert!(all.contains("2 of 2"), "{all}");
+        assert!(all.contains("2000-01-01 .. -"), "{all}");
+        let one = listings_report("a:1", &rows, "curncy");
+        assert!(one.contains("1 of 2") && one.contains("BTCUSDT") && !one.contains("ETHUSDT"), "{one}");
+    }
+
+    #[test]
+    fn search_shows_what_the_dropdown_would() {
+        let out = search_report("DOGE", &[], false);
+        assert!(out.contains("DOGEUSD Curncy"), "{out}");
+        assert!(search_report("DOGEEE", &[], false).starts_with("0 suggestion(s)"));
+    }
+
+    #[test]
+    fn prices_print_without_trailing_zeros() {
+        assert_eq!(number(2506.8), "2506.8");
+        assert_eq!(number(10.0), "10");
+        assert_eq!(number(0.000123), "0.000123");
+    }
+}

@@ -56,6 +56,26 @@ front, configured with where bars listens and the aliases, answers Terminal:
 RFTP_CONFIG=/etc/deepmarker/rftp.rfl rayforce -p 127.0.0.1:5017 rfl/front.rfl
 ```
 
+## Check it from a shell
+
+`terminal cli …` runs the app's own resolution and data paths without the window, reading the
+same `prefs.toml` and environment, so a surprising chart can be reproduced and checked:
+
+```sh
+terminal cli config                       # what the app is configured with
+terminal cli describe                     # the front and whether its upstreams answer
+terminal cli listings doge                # what the front lists, with coverage
+terminal cli resolve BTCUSD               # what a typed command becomes, and whether the front serves it
+terminal cli history BTCUSD 1H --rows 3   # a page of bars, from the source the chart would use
+terminal cli search DOGE [--net]          # the dropdown's suggestions
+```
+
+`history` and `search --net` use the built-in providers *without* their sample-data fallback:
+a symbol the sources do not know is an error (`yahoo DOGEEE: HTTP 404`), never generated bars.
+`history` also accepts a front listing typed as is (`BFU/DOGEUSDT`), which the command line
+itself cannot reach (it reads `BFU/DOGEUSDT` as a pair); `resolve` says so. The Rayforce commands
+need `--features rayforce-history`.
+
 ## Test the client
 
 `front.stub.rfl` stands in for the front with fixed answers, so the client can be tested against

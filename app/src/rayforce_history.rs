@@ -31,6 +31,31 @@ const LISTINGS_LIMIT: i64 = 5000;
 /// The column names a bar page carries, in the order the request's rows are read.
 const PRICE_COLUMNS: [&str; 5] = ["open", "high", "low", "close", "volume"];
 
+/// One row of `front_listings`: a listing, the alias the front gives it ("" for none), and its
+/// first and last bar as Unix seconds.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Listing {
+    pub id: String,
+    pub alias: String,
+    pub first_bar: Option<i64>,
+    pub last_bar: Option<i64>,
+}
+
+/// What `front_describe` answers: the service, its functions, and each upstream's state.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Describe {
+    pub service: String,
+    pub functions: Vec<String>,
+    pub upstreams: Vec<Upstream>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Upstream {
+    pub name: String,
+    pub address: String,
+    pub state: String,
+}
+
 pub struct History {
     host: String,
     port: u16,
@@ -50,9 +75,8 @@ impl History {
     }
 
     fn at(address: &str) -> anyhow::Result<Self> {
-        let (host, port) = address
-            .rsplit_once(':')
-            .with_context(|| format!("data.rayforce {address:?} is not host:port"))?;
+        let (host, port) =
+            address.rsplit_once(':').with_context(|| format!("data.rayforce {address:?} is not host:port"))?;
         let port: u16 = port
             .parse()
             .ok()
@@ -65,11 +89,7 @@ impl History {
     /// Whether the front served `key` when last asked: the cached answer, never a request, for
     /// the interface thread to decide with. False until the front has been asked once.
     pub fn knows(&self, key: &str) -> bool {
-        self.keys
-            .lock()
-            .expect("keys lock")
-            .as_ref()
-            .is_some_and(|(_, keys)| keys.contains(key))
+        self.keys.lock().expect("keys lock").as_ref().is_some_and(|(_, keys)| keys.contains(key))
     }
 
     /// Whether the front serves `key`, a listing (`BFU/BTCUSDT`) or an alias (`BTCUSD Curncy`).
@@ -110,6 +130,25 @@ impl History {
     }
 }
 
+impl History {
+    /// The front's address, `host:port`.
+    pub fn address(&self) -> String {
+        format!("{}:{}", self.host, self.port)
+    }
+
+    /// What the front lists now, with coverage: one row per listing.
+    pub async fn listing_rows(&self) -> anyhow::Result<Vec<Listing>> {
+        let (host, port) = (self.host.clone(), self.port);
+        tokio::task::spawn_blocking(move || listing_rows(&host, port)).await.context("Rayforce listings task")?
+    }
+
+    /// What the front says it is, and whether each of its upstreams answers.
+    pub async fn describe(&self) -> anyhow::Result<Describe> {
+        let (host, port) = (self.host.clone(), self.port);
+        tokio::task::spawn_blocking(move || describe(&host, port)).await.context("Rayforce describe task")?
+    }
+}
+
 /// The resolution argument: a timespan, or the calendar buckets `'week` and `'month`, which the
 /// service rolls up from days.
 fn resolution(tf: Timeframe) -> Value {
@@ -135,7 +174,14 @@ fn connect(host: &str, port: u16) -> anyhow::Result<Conn> {
 ///
 /// The cutoff is converted first: a timestamp the wire cannot carry is a programming error, and
 /// saying so beats dialling a server to find out.
-fn request(host: &str, port: u16, key: &str, tf: Timeframe, end: Option<i64>, limit: usize) -> anyhow::Result<Vec<Bar>> {
+fn request(
+    host: &str,
+    port: u16,
+    key: &str,
+    tf: Timeframe,
+    end: Option<i64>,
+    limit: usize,
+) -> anyhow::Result<Vec<Bar>> {
     let end = match end {
         Some(ts) => {
             let unix_nanos = ts
@@ -162,22 +208,97 @@ fn request(host: &str, port: u16, key: &str, tf: Timeframe, end: Option<i64>, li
 
 /// The keys the front serves: every listing id and every alias it has.
 fn listings(host: &str, port: u16) -> anyhow::Result<HashSet<String>> {
-    let request = Value::List(vec![
-        Value::Sym(Sym::intern("front_listings")),
-        Value::Null,
-        Value::I64(LISTINGS_LIMIT),
-    ]);
-    let response = connect(host, port)?
-        .send_sync_timeout(&request, TIMEOUT)
-        .context("Rayforce listings")?;
     let mut keys = HashSet::new();
-    for name in ["id", "alias"] {
-        match column(&response, name)? {
-            Value::Strs(cells) => keys.extend(cells.iter().filter(|cell| !cell.is_empty()).cloned()),
-            other => anyhow::bail!("Rayforce {name} column is a {}, not strings", other.kind()),
+    for row in listing_rows(host, port)? {
+        keys.insert(row.id);
+        if !row.alias.is_empty() {
+            keys.insert(row.alias);
         }
     }
     Ok(keys)
+}
+
+/// `front_listings` for every listing it has.
+fn listing_rows(host: &str, port: u16) -> anyhow::Result<Vec<Listing>> {
+    let request = Value::List(vec![Value::Sym(Sym::intern("front_listings")), Value::Null, Value::I64(LISTINGS_LIMIT)]);
+    let response = connect(host, port)?.send_sync_timeout(&request, TIMEOUT).context("Rayforce listings")?;
+    decode_listings(&response)
+}
+
+fn decode_listings(table: &Value) -> anyhow::Result<Vec<Listing>> {
+    let ids = texts(column(table, "id")?, "id")?;
+    let aliases = texts(column(table, "alias")?, "alias")?;
+    anyhow::ensure!(ids.len() == aliases.len(), "Rayforce listings: id and alias columns differ in length");
+    // Coverage is optional: a front that does not report it still lists.
+    let first = optional_seconds(table, "first_bar", ids.len())?;
+    let last = optional_seconds(table, "last_bar", ids.len())?;
+    Ok(ids
+        .into_iter()
+        .zip(aliases)
+        .enumerate()
+        .map(|(i, (id, alias))| Listing { id, alias, first_bar: first[i], last_bar: last[i] })
+        .collect())
+}
+
+/// `front_describe`.
+fn describe(host: &str, port: u16) -> anyhow::Result<Describe> {
+    let request = Value::List(vec![Value::Sym(Sym::intern("front_describe"))]);
+    let response = connect(host, port)?.send_sync_timeout(&request, TIMEOUT).context("Rayforce describe")?;
+    decode_describe(&response)
+}
+
+fn decode_describe(response: &Value) -> anyhow::Result<Describe> {
+    let service = match dict_get(response, "service")? {
+        Value::Str(text) => text.clone(),
+        other => anyhow::bail!("Rayforce service is a {}, not a string", other.kind()),
+    };
+    let functions = texts(dict_get(response, "functions")?, "functions")?;
+    let table = dict_get(response, "upstreams")?;
+    let names = texts(column(table, "name")?, "name")?;
+    let addresses = texts(column(table, "address")?, "address")?;
+    let states = texts(column(table, "state")?, "state")?;
+    anyhow::ensure!(
+        names.len() == addresses.len() && names.len() == states.len(),
+        "Rayforce upstreams: columns differ in length"
+    );
+    let upstreams = names
+        .into_iter()
+        .zip(addresses)
+        .zip(states)
+        .map(|((name, address), state)| Upstream { name, address, state })
+        .collect();
+    Ok(Describe { service, functions, upstreams })
+}
+
+/// The cells of a string or symbol vector.
+fn texts(value: &Value, what: &str) -> anyhow::Result<Vec<String>> {
+    match value {
+        Value::Strs(cells) => Ok(cells.clone()),
+        Value::Syms(cells) => Ok(cells.iter().map(|sym| sym.name().to_string()).collect()),
+        other => anyhow::bail!("Rayforce {what} is a {}, not strings", other.kind()),
+    }
+}
+
+/// A timestamp column as Unix seconds, a null cell as none; all none when the column is absent.
+fn optional_seconds(table: &Value, name: &str, rows: usize) -> anyhow::Result<Vec<Option<i64>>> {
+    let Some(value) = table.column(name)? else {
+        return Ok(vec![None; rows]);
+    };
+    let Value::Timestamps(cells) = value else {
+        anyhow::bail!("Rayforce {name} column is a {}, not timestamps", value.kind());
+    };
+    anyhow::ensure!(cells.len() == rows, "Rayforce {name} column differs in length");
+    cells
+        .iter()
+        .map(|&nanos| {
+            if nanos == i64::MIN {
+                return Ok(None);
+            }
+            temporal::to_unix_seconds(nanos)
+                .map(Some)
+                .map_err(|error| anyhow::anyhow!("invalid Rayforce {name}: {error}"))
+        })
+        .collect()
 }
 
 fn decode(response: &Value) -> anyhow::Result<Vec<Bar>> {
@@ -479,10 +600,7 @@ mod tests {
             ("volume", Value::F64s(vec![1.0, 2.0])),
         ])
         .expect("table");
-        let response = Value::Dict(
-            Box::new(Value::Syms(vec![Sym::intern("bars")])),
-            Box::new(Value::List(vec![bars])),
-        );
+        let response = Value::Dict(Box::new(Value::Syms(vec![Sym::intern("bars")])), Box::new(Value::List(vec![bars])));
         let error = decode(&response).unwrap_err();
         assert_eq!(error.to_string(), "invalid Rayforce bar");
     }
@@ -513,6 +631,77 @@ mod tests {
         assert_eq!(items[0], Value::Sym(Sym::intern("front_listings")));
         assert_eq!(items[1], Value::Null);
         assert_eq!(items[2], Value::I64(5000));
+    }
+
+    #[test]
+    fn listing_rows_carry_coverage_when_the_front_reports_it() {
+        let table = Value::table([
+            ("id", Value::Strs(vec!["BFU/BTCUSDT".into(), "BFU/NEWUSDT".into()])),
+            ("alias", Value::Strs(vec!["BTCUSD Curncy".into(), String::new()])),
+            ("first_bar", Value::Timestamps(vec![0, i64::MIN])),
+            ("last_bar", Value::Timestamps(vec![843_048_000_000_000_000, 843_048_060_000_000_000])),
+        ])
+        .expect("table");
+        let rows = decode_listings(&table).expect("rows");
+        assert_eq!(
+            rows,
+            vec![
+                Listing {
+                    id: "BFU/BTCUSDT".into(),
+                    alias: "BTCUSD Curncy".into(),
+                    first_bar: Some(946_684_800),
+                    last_bar: Some(1_789_732_800),
+                },
+                Listing {
+                    id: "BFU/NEWUSDT".into(),
+                    alias: String::new(),
+                    first_bar: None,
+                    last_bar: Some(1_789_732_860)
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_front_that_reports_no_coverage_still_lists() {
+        let rows = decode_listings(&listing_table()).expect("rows");
+        assert_eq!(rows.len(), 2);
+        assert_eq!((rows[0].first_bar, rows[0].last_bar), (None, None));
+        assert_eq!(rows[1].alias, "");
+    }
+
+    #[test]
+    fn a_reply_that_is_not_a_listing_table_is_refused() {
+        let no_alias = Value::table([("id", Value::Strs(vec!["BFU/BTCUSDT".into()]))]).expect("table");
+        assert!(decode_listings(&no_alias).is_err(), "the alias column is required");
+        assert!(decode_listings(&Value::Null).is_err());
+    }
+
+    #[test]
+    fn describe_is_decoded() {
+        let upstreams = Value::table([
+            ("name", Value::Syms(vec![Sym::intern("bars")])),
+            ("address", Value::Strs(vec!["127.0.0.1:5016".into()])),
+            ("state", Value::Syms(vec![Sym::intern("up")])),
+        ])
+        .expect("table");
+        let response = Value::Dict(
+            Box::new(Value::Syms(vec![Sym::intern("service"), Sym::intern("functions"), Sym::intern("upstreams")])),
+            Box::new(Value::List(vec![
+                Value::Str("front".into()),
+                Value::Syms(vec![Sym::intern("front_describe"), Sym::intern("front_listings")]),
+                upstreams,
+            ])),
+        );
+        assert_eq!(
+            decode_describe(&response).expect("describe"),
+            Describe {
+                service: "front".into(),
+                functions: vec!["front_describe".into(), "front_listings".into()],
+                upstreams: vec![Upstream { name: "bars".into(), address: "127.0.0.1:5016".into(), state: "up".into() }],
+            }
+        );
+        assert!(decode_describe(&page()).is_err(), "a history reply is not a describe");
     }
 
     #[tokio::test]

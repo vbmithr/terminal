@@ -406,15 +406,13 @@ pub fn perp_unsupported(symbol: &str) -> anyhow::Error {
     anyhow::anyhow!("{symbol} is a HIP-3 perp with no configured market data source")
 }
 
-/// Build the provider described in the crate docs from environment variables.
+/// The built-in markets from environment variables: Alpaca when its keys are set, else the free
+/// sources. Shared by [`from_env`] and [`from_env_strict`].
 #[cfg(not(target_arch = "wasm32"))]
-pub fn from_env() -> Provider {
+fn markets_from_env() -> Result<markets::Markets> {
     // reqwest uses rustls; pin one crypto provider.
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let var = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
-    if var("TR_PROVIDER").is_some_and(|p| p.eq_ignore_ascii_case("sample")) {
-        return Arc::new(sample::SampleProvider::default().with_live_ticks());
-    }
     let alpaca = match (var("APCA_API_KEY_ID"), var("APCA_API_SECRET_KEY")) {
         (Some(key), Some(secret)) => {
             let feed = var("APCA_DATA_FEED").unwrap_or_else(|| "iex".into());
@@ -422,11 +420,36 @@ pub fn from_env() -> Provider {
         }
         _ => None,
     };
-    let markets = match markets::Markets::new(alpaca) {
-        Ok(m) => Fallback::new(m),
-        Err(_) => return Arc::new(sample::SampleProvider::default().with_live_ticks()),
-    };
-    Arc::new(markets)
+    markets::Markets::new(alpaca)
+}
+
+/// Whether the environment asks for the sample provider (`TR_PROVIDER=sample`).
+#[cfg(not(target_arch = "wasm32"))]
+fn sample_requested() -> bool {
+    std::env::var("TR_PROVIDER").is_ok_and(|p| p.eq_ignore_ascii_case("sample"))
+}
+
+/// Build the provider described in the crate docs from environment variables.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn from_env() -> Provider {
+    if sample_requested() {
+        return Arc::new(sample::SampleProvider::default().with_live_ticks());
+    }
+    match markets_from_env() {
+        Ok(m) => Arc::new(Fallback::new(m)),
+        Err(_) => Arc::new(sample::SampleProvider::default().with_live_ticks()),
+    }
+}
+
+/// The provider of [`from_env`] without its sample-data fallback: a symbol the sources do not
+/// know, or a source that cannot be reached, is an error, never generated bars. For tools that
+/// must not hide a failure. `TR_PROVIDER=sample` still asks for the sample provider, openly.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn from_env_strict() -> Result<Provider> {
+    if sample_requested() {
+        return Ok(Arc::new(sample::SampleProvider::default().with_live_ticks()));
+    }
+    Ok(Arc::new(markets_from_env()?))
 }
 
 /// Use live crypto in the browser and sample data for other supported markets.
