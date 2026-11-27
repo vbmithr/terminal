@@ -63,7 +63,7 @@ impl TerminalApp {
                 let (a, changed) = markets_view::search(ui, query, hits, &perps);
                 actions.extend(a);
                 if changed && query.trim().len() >= 2 {
-                    super::queue_search(&mut self.search_pending, ui.ctx(), query.clone());
+                    super::queue_search(&mut self.search_pending, &mut self.search_latest, &self.worker, ui.ctx(), query.clone());
                 }
             }
             PaneKind::News(n) => {

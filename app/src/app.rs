@@ -51,8 +51,20 @@ const SEARCH_WAKE_MARGIN: Duration = Duration::from_millis(40);
 /// pause is noticed in a frame, and an idle window repaints only on its slow heartbeat, so a repaint
 /// is asked for at the moment the pause ends (and `periodic` asks again if a frame comes too early):
 /// without it the request waited for the next heartbeat, up to half a second late.
-fn queue_search(pending: &mut Option<(String, Instant)>, ctx: &egui::Context, query: String) {
+///
+/// The Rayforce front's own listings are asked for at once, on every keystroke: they come from its
+/// cache in a moment, so only the provider's network search needs the pause. Answers can then arrive
+/// out of order, so `latest` names the query that counts and the others are dropped.
+fn queue_search(
+    pending: &mut Option<(String, Instant)>,
+    latest: &mut String,
+    worker: &Worker,
+    ctx: &egui::Context,
+    query: String,
+) {
     tracing::debug!(target: "search", %query, "queued");
+    *latest = query.clone();
+    worker.send(Request::SearchFront(query.clone()));
     *pending = Some((query, Instant::now()));
     ctx.request_repaint_after(SEARCH_DEBOUNCE + SEARCH_WAKE_MARGIN);
 }
@@ -457,6 +469,8 @@ pub struct TerminalApp {
     net_hits: (String, Vec<SearchHit>),
     /// Query typed in the command line awaiting a debounced network search.
     search_pending: Option<(String, Instant)>,
+    /// The search most recently asked for: an answer for any other is a stale one and is dropped.
+    search_latest: String,
     suggestion: Option<usize>,
     /// A command waiting for the sources to say they know its symbol, and that symbol's key. The
     /// last one typed is the only one that goes ahead.
@@ -640,6 +654,7 @@ impl TerminalApp {
             wei_updated: None,
             net_hits: (String::new(), Vec::new()),
             search_pending: None,
+            search_latest: String::new(),
             suggestion: None,
             pending_nav: None,
             taken_presses: Vec::new(),
@@ -970,6 +985,7 @@ impl TerminalApp {
             }
             Function::Search(q) => {
                 if !q.trim().is_empty() {
+                    self.search_latest = q.clone();
                     self.worker.send(Request::Search(q.clone()));
                 }
                 self.open_panel(PaneKind::Search { query: q });
@@ -1111,10 +1127,7 @@ impl TerminalApp {
                 }
                 Response::Status(s) => self.status = s,
                 Response::Curves(c) => self.curves = Some(c),
-                Response::SearchHits { query, hits } => {
-                    tracing::debug!(target: "search", %query, hits = hits.len(), first = ?hits.first().map(|h| h.key.as_str()), "received");
-                    self.net_hits = (query, hits);
-                }
+                Response::SearchHits { query, hits } => self.accept_search_hits(query, hits),
                 Response::SymbolChecked { symbol, error } => {
                     // Only the last symbol typed goes ahead; an older answer is dropped.
                     if let Some((_, cmd, open_in)) = self.pending_nav.take_if(|(key, ..)| *key == symbol) {
@@ -1214,6 +1227,16 @@ impl TerminalApp {
             }
             Some(id) if egui::TextEdit::load_state(ctx, id).is_some() => Focus::TextField,
             Some(_) => Focus::Nothing,
+        }
+    }
+
+    /// The hits of a network search: kept when they answer the search asked for last, dropped when
+    /// they answer an earlier one (the front's answer to "US" can arrive after "UST" was asked).
+    fn accept_search_hits(&mut self, query: String, hits: Vec<SearchHit>) {
+        let current = query == self.search_latest;
+        tracing::debug!(target: "search", %query, hits = hits.len(), first = ?hits.first().map(|h| h.key.as_str()), current, "received");
+        if current {
+            self.net_hits = (query, hits);
         }
     }
 
@@ -1711,6 +1734,25 @@ impl eframe::App for TerminalApp {
 #[cfg(test)]
 mod tests {
 
+    /// The front's answer to an earlier search can arrive after a later one was asked: it is dropped, so
+    /// the dropdown never shows rows of text that is no longer there; the front's quick answer and the
+    /// provider's later one are the same search, and the later replaces the earlier.
+    #[test]
+    fn a_late_answer_to_an_earlier_search_is_dropped() {
+        let mut app = test_app();
+        let hit = |key: &str| SearchHit { key: key.into(), name: key.into(), class: tr_core::AssetClass::Govt, exchange: None };
+        app.search_latest = "UST".into();
+        app.accept_search_hits("US".into(), vec![hit("US2Y Govt")]);
+        assert_eq!(app.net_hits, (String::new(), Vec::new()), "the answer to US is stale");
+        app.accept_search_hits("UST".into(), vec![hit("US10Y Govt")]);
+        assert_eq!((app.net_hits.0.as_str(), app.net_hits.1.len()), ("UST", 1));
+        app.accept_search_hits("UST".into(), vec![hit("US10Y Govt"), hit("UST US Equity")]);
+        assert_eq!(app.net_hits.1.len(), 2, "the provider's merged list replaces the front's");
+        app.search_latest = "USTX".into();
+        app.accept_search_hits("UST".into(), vec![hit("US10Y Govt")]);
+        assert_eq!(app.net_hits.1.len(), 2, "typing on makes the earlier answers stale, whatever they hold");
+    }
+
     /// A frame that comes before the pause is over (a keystroke's own, say) keeps the search pending and asks
     /// to be woken for the rest of it, rather than leaving it to the idle heartbeat; one that comes
     /// after sends it.
@@ -1744,9 +1786,11 @@ mod tests {
         let delays = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let seen = delays.clone();
         ctx.set_request_repaint_callback(move |info| seen.lock().expect("lock").push(info.delay));
-        let mut pending = None;
-        queue_search(&mut pending, &ctx, "UST".into());
+        let app = test_app();
+        let (mut pending, mut latest) = (None, String::new());
+        queue_search(&mut pending, &mut latest, &app.worker, &ctx, "UST".into());
         assert_eq!(pending.as_ref().map(|(q, _)| q.as_str()), Some("UST"));
+        assert_eq!(latest, "UST", "the query that counts is the one just asked for");
         let delays = delays.lock().expect("lock");
         assert!(
             delays.iter().any(|d| *d > SEARCH_DEBOUNCE && *d < Duration::from_millis(400)),

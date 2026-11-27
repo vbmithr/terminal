@@ -118,6 +118,9 @@ pub enum Request {
     Forget(PaneId),
     YieldCurves,
     Search(String),
+    /// Only the Rayforce front's listings for a search, which it answers from its cache: asked on every
+    /// keystroke, where `Search` (which also asks the provider, over the network) waits for a pause.
+    SearchFront(String),
 }
 
 pub struct BuiltIndicator {
@@ -778,6 +781,17 @@ async fn handle(s: &Arc<Shared>, req: Request) {
         Request::OrderBook { pane, symbol, depth, ask } => {
             let book = s.provider.order_book(&symbol, depth).await.map_err(|e| format!("{e:#}"));
             s.send(Response::OrderBook { pane, symbol, ask, book });
+        }
+        Request::SearchFront(query) => {
+            #[cfg(all(feature = "rayforce-history", not(target_arch = "wasm32")))]
+            if let Some(history) = &s.rayforce {
+                let hits = history.hits(&query, 8).await;
+                if !hits.is_empty() {
+                    s.send(Response::SearchHits { query, hits });
+                }
+            }
+            #[cfg(not(all(feature = "rayforce-history", not(target_arch = "wasm32"))))]
+            let _ = query;
         }
         Request::Search(query) => {
             let started = std::time::Instant::now();
