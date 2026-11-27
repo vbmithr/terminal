@@ -352,7 +352,9 @@ impl TerminalApp {
         if resp.changed() {
             self.suggestion = None;
             let q = self.cmd.trim().to_string();
-            if q.len() >= 2 && !self.suggestions().is_empty() {
+            // The front and the provider are asked for what is typed whether or not the built-in
+            // catalog knows it: a listing only the front has (DOGEUSDT) must still be offered.
+            if wants_search(&q) {
                 self.search_pending = Some((q, Instant::now()));
             }
         }
@@ -427,9 +429,7 @@ impl TerminalApp {
     /// Security suggestions for what is typed, unless it is a function command.
     pub(super) fn suggestions(&self) -> Vec<SearchHit> {
         let q = self.cmd.trim();
-        if q.is_empty()
-            || matches!(command::parse(q), Some(command::Command::Function(_) | command::Command::SymbolFunction(..)))
-        {
+        if q.is_empty() || is_function_command(q) {
             return Vec::new();
         }
         let net: &[SearchHit] = if self.net_hits.0 == q { &self.net_hits.1 } else { &[] };
@@ -993,5 +993,36 @@ mod tests {
     fn the_source_chip_says_what_is_live() {
         assert_eq!(source_chip("sample"), ("Offline", false));
         assert_eq!(source_chip("binance+sample"), ("Crypto live", true));
+    }
+}
+
+/// Whether `q` is a function command (WEI, `BTCUSD Curncy OB 50`), which is run, not searched for.
+fn is_function_command(q: &str) -> bool {
+    matches!(command::parse(q), Some(command::Command::Function(_) | command::Command::SymbolFunction(..)))
+}
+
+/// Whether what is typed is worth asking the front and the provider about: two characters or more,
+/// and not a function command. It does not depend on the local catalog knowing the text.
+fn wants_search(q: &str) -> bool {
+    q.trim().len() >= 2 && !is_function_command(q.trim())
+}
+
+#[cfg(test)]
+mod search_tests {
+    use super::wants_search;
+
+    #[test]
+    fn a_listing_only_the_front_has_is_searched_for() {
+        // Not in the built-in catalog, so the local list is empty: the search must still go out.
+        assert!(wants_search("DOGEUSDT"));
+        assert!(wants_search("  DOGEUSDT "));
+        assert!(wants_search("DOGEUSD"));
+    }
+
+    #[test]
+    fn too_short_or_a_function_command_is_not() {
+        assert!(!wants_search(""));
+        assert!(!wants_search("D"));
+        assert!(!wants_search("WEI"));
     }
 }
