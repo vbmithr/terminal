@@ -5,8 +5,8 @@
 //! - `TR_PROVIDER=sample` forces deterministic sample data (fully offline, with simulated
 //!   live ticks).
 //! - Otherwise [`markets::Markets`] routes each asset class to a free source: Binance public
-//!   REST (Coinbase as fallback) for crypto, Treasury.gov (FRED fallback) for US
-//!   Treasury yields, Yahoo Finance for FX, indices, futures, ETFs and stocks, or Alpaca for
+//!   REST (Coinbase as fallback) for crypto, the Rayforce front (not a built-in
+//!   provider) for US Treasury yields, Yahoo Finance for FX, indices, futures, ETFs and stocks, or Alpaca for
 //!   US stocks/ETFs when `APCA_API_KEY_ID` + `APCA_API_SECRET_KEY` are set.
 //!
 //! The router is wrapped in [`Fallback`]. A source that fails is an error the interface shows:
@@ -30,7 +30,6 @@ pub mod rss;
 pub mod rt;
 pub mod sample;
 #[cfg(not(target_arch = "wasm32"))]
-pub mod treasury;
 pub mod web;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod yahoo;

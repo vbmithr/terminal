@@ -277,11 +277,50 @@ impl Shared {
     ) -> anyhow::Result<Vec<Bar>> {
         #[cfg(all(feature = "rayforce-history", not(target_arch = "wasm32")))]
         if let Some(history) = &self.rayforce {
-            if history.serves(symbol).await {
+            if history.serves_at(symbol, tf).await {
                 return history.fetch(symbol, tf, end, limit).await;
             }
         }
         self.provider.history(symbol, tf, end, limit).await
+    }
+
+    /// Quotes: the market keys the Rayforce front serves come from it, in one call, and the rest from
+    /// the provider. A front that fails costs only its own keys: the failure is reported and the
+    /// provider's quotes still arrive.
+    async fn quotes(&self, symbols: &[String]) -> anyhow::Result<Vec<Quote>> {
+        #[cfg(all(feature = "rayforce-history", not(target_arch = "wasm32")))]
+        if let Some(history) = &self.rayforce {
+            let (mut fronts, mut rest) = (Vec::new(), Vec::new());
+            for symbol in symbols {
+                if history.serves_at(symbol, Timeframe::D1).await {
+                    fronts.push(symbol.clone());
+                } else {
+                    rest.push(symbol.clone());
+                }
+            }
+            let mut quotes = Vec::new();
+            if !fronts.is_empty() {
+                match history.quotes(&fronts).await {
+                    Ok(from_front) => quotes = from_front,
+                    Err(e) => self.send(Response::Status(format!("front quotes: {e:#}"))),
+                }
+            }
+            if !rest.is_empty() {
+                quotes.extend(self.provider.quotes(&rest).await?);
+            }
+            return Ok(quotes);
+        }
+        self.provider.quotes(symbols).await
+    }
+
+    /// The Treasury curve: the Rayforce front's when one is configured, the provider's otherwise (the
+    /// built-in providers have no Treasury source any more: only the demo's generated curve).
+    async fn yield_curves(&self) -> anyhow::Result<YieldCurves> {
+        #[cfg(all(feature = "rayforce-history", not(target_arch = "wasm32")))]
+        if let Some(history) = &self.rayforce {
+            return history.yield_curves().await;
+        }
+        self.provider.yield_curves().await
     }
 
     fn send(&self, r: Response) {
@@ -673,7 +712,7 @@ async fn handle(s: &Arc<Shared>, req: Request) {
             };
             s.send(Response::Markers { pane, symbol, trades });
         }
-        Request::Quotes(symbols) => match s.provider.quotes(&symbols).await {
+        Request::Quotes(symbols) => match s.quotes(&symbols).await {
             Ok(quotes) => s.send(Response::Quotes { asked: symbols, quotes }),
             Err(e) => {
                 s.send(Response::Status(format!("quotes: {e:#}")));
@@ -724,7 +763,7 @@ async fn handle(s: &Arc<Shared>, req: Request) {
         Request::Forget(pane) => {
             s.series.lock().expect("series lock").remove(&pane);
         }
-        Request::YieldCurves => match s.provider.yield_curves().await {
+        Request::YieldCurves => match s.yield_curves().await {
             Ok(c) => s.send(Response::Curves(Box::new(c))),
             Err(e) => s.send(Response::Status(format!("yield curve: {e:#}"))),
         },

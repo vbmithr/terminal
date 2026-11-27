@@ -61,11 +61,8 @@ pub struct Listing {
     pub binance: Option<&'static str>,
     /// Coinbase Exchange product id (crypto).
     pub coinbase: Option<&'static str>,
-    /// Column label in Treasury.gov's daily par yield curve CSV.
-    pub treasury: Option<&'static str>,
-    /// FRED series id (fallback for Treasury yields).
-    pub fred: Option<&'static str>,
-    /// Tenor in years (Treasuries), for the yield curve.
+    /// Tenor in years (Treasuries), for the yield curve. A Treasury yield has no provider symbol: the
+    /// Rayforce front serves it (its listing `UST/<ticker>`), keyed `<ticker> Govt`.
     pub tenor_years: Option<f64>,
     /// Typical level used to anchor synthetic sample data.
     pub sample_level: f64,
@@ -90,8 +87,6 @@ fn base(ticker: &'static str, class: AssetClass, name: &'static str, group: Grou
         yahoo: None,
         binance: None,
         coinbase: None,
-        treasury: None,
-        fred: None,
         tenor_years: None,
         sample_level: level,
     }
@@ -130,18 +125,8 @@ fn fx(ticker: &'static str, name: &'static str, level: f64) -> Listing {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn tsy(
-    ticker: &'static str,
-    name: &'static str,
-    col: &'static str,
-    fred: &'static str,
-    years: f64,
-    y: Option<&'static str>,
-    level: f64,
-) -> Listing {
+fn tsy(ticker: &'static str, name: &'static str, years: f64, y: Option<&'static str>, level: f64) -> Listing {
     Listing {
-        treasury: Some(col),
-        fred: Some(fred),
         tenor_years: Some(years),
         yahoo: y,
         ..base(ticker, AssetClass::Govt, name, Group::Rates, level)
@@ -199,18 +184,18 @@ pub static CATALOG: LazyLock<Vec<Listing>> = LazyLock::new(|| {
         yahoo("S1", Cmdty, "Soybean Future", Commodities, "ZS=F", 1050.0),
         yahoo("KC1", Cmdty, "Coffee Future", Commodities, "KC=F", 230.0),
         yahoo("CT1", Cmdty, "Cotton Future", Commodities, "CT=F", 70.0),
-        // US Treasury yields (Treasury.gov par curve, FRED fallback, Yahoo intraday where available)
-        tsy("US1M", "US Treasury 1 Month", "1 Mo", "DGS1MO", 1.0 / 12.0, None, 4.2),
-        tsy("US3M", "US Treasury 3 Month", "3 Mo", "DGS3MO", 0.25, Some("^IRX"), 4.2),
-        tsy("US6M", "US Treasury 6 Month", "6 Mo", "DGS6MO", 0.5, None, 4.2),
-        tsy("US1Y", "US Treasury 1 Year", "1 Yr", "DGS1", 1.0, None, 4.1),
-        tsy("US2Y", "US Treasury 2 Year", "2 Yr", "DGS2", 2.0, None, 4.0),
-        tsy("US3Y", "US Treasury 3 Year", "3 Yr", "DGS3", 3.0, None, 4.0),
-        tsy("US5Y", "US Treasury 5 Year", "5 Yr", "DGS5", 5.0, Some("^FVX"), 4.0),
-        tsy("US7Y", "US Treasury 7 Year", "7 Yr", "DGS7", 7.0, None, 4.1),
-        tsy("US10Y", "US Treasury 10 Year", "10 Yr", "DGS10", 10.0, Some("^TNX"), 4.2),
-        tsy("US20Y", "US Treasury 20 Year", "20 Yr", "DGS20", 20.0, None, 4.5),
-        tsy("US30Y", "US Treasury 30 Year", "30 Yr", "DGS30", 30.0, Some("^TYX"), 4.4),
+        // US Treasury yields (the Rayforce front's daily par curve; Yahoo intraday where available)
+        tsy("US1M", "US Treasury 1 Month", 1.0 / 12.0, None, 4.2),
+        tsy("US3M", "US Treasury 3 Month", 0.25, Some("^IRX"), 4.2),
+        tsy("US6M", "US Treasury 6 Month", 0.5, None, 4.2),
+        tsy("US1Y", "US Treasury 1 Year", 1.0, None, 4.1),
+        tsy("US2Y", "US Treasury 2 Year", 2.0, None, 4.0),
+        tsy("US3Y", "US Treasury 3 Year", 3.0, None, 4.0),
+        tsy("US5Y", "US Treasury 5 Year", 5.0, Some("^FVX"), 4.0),
+        tsy("US7Y", "US Treasury 7 Year", 7.0, None, 4.1),
+        tsy("US10Y", "US Treasury 10 Year", 10.0, Some("^TNX"), 4.2),
+        tsy("US20Y", "US Treasury 20 Year", 20.0, None, 4.5),
+        tsy("US30Y", "US Treasury 30 Year", 30.0, Some("^TYX"), 4.4),
         // FX
         fx("EURUSD", "Euro / US Dollar", 1.09),
         fx("USDJPY", "US Dollar / Japanese Yen", 150.0),
@@ -357,7 +342,8 @@ mod tests {
         keys.dedup();
         assert_eq!(keys.len(), n, "duplicate market keys");
         for l in CATALOG.iter() {
-            let has_source = l.yahoo.is_some() || l.binance.is_some() || l.treasury.is_some();
+            // A Treasury tenor (it has a tenor in years) is the Rayforce front's: no provider symbol.
+            let has_source = l.yahoo.is_some() || l.binance.is_some() || l.tenor_years.is_some();
             assert!(has_source, "{} has no data source", l.ticker);
             assert!(l.sample_level > 0.0);
         }

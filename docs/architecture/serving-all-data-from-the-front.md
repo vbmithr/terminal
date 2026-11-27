@@ -282,9 +282,19 @@ Each phase is shippable and names what it lets us delete.
    front says `kind yield`, live, without reading the symbol; IH's answer wins for any venue it
    covers. Terminal: a `yield` listing is the catalog's own `US10Y Govt` key, so `terminal cli
    history "US10Y Govt"` reports the front as its source.
-   *Left of the Treasury slice:* the daily timer (documented, not installed), the curve
-   (`front_curve`: the latest close of each tenor, then Terminal's yield-curve pane), and only then
-   deleting `treasury.rs`. Next sources in order: daily FX, indices and commodities, equities.
+   *Treasury slice finished (2026-11-27, dm `168365ae7`):* `front_closes refs resolution limit` answers
+   the newest closes of many listings in one table; Terminal makes its Govt quotes (last close, the
+   one before it, the last eight closes) and the yield curve (the tenors' daily closes grouped by
+   day, then a month and a year before) from it, `terminal cli quotes` and `terminal cli curve`
+   report the source, and a yield is the front's at daily and wider timeframes only (its intraday
+   charts stay Yahoo's, decided from the listing's kind). `treasury.rs`, its FRED fallback, its
+   fixtures and the catalog's `treasury` and `fred` columns are deleted: with no front configured
+   a Treasury key reports that the front serves it, rather than answering from another source.
+   The `Govt` rows of a watchlist and the curve pane therefore need the front. A side effect:
+   a front-served crypto key now gets a quote too, from its newest daily bars (stale when the
+   bars are: its time is shown).
+   *Left:* the daily Treasury timer (documented, not installed). Next sources, in order: daily FX,
+   indices and commodities, equities.
 7. **Delete the providers of `tr-data`.** The trait shrinks to a client of the front; sample
    data stays for tests and the explicit demo mode.
 

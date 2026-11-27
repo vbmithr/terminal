@@ -12,7 +12,7 @@ use std::fmt::Write as _;
 
 use anyhow::{Result, bail};
 use tr_core::{Bar, Timeframe, catalog};
-use tr_data::SearchHit;
+use tr_data::{Quote, SearchHit, YieldCurves};
 
 use crate::command::{self, Command, Function};
 use crate::markets_view;
@@ -24,6 +24,8 @@ const USAGE: &str = "usage: terminal cli <command> [args]
   search <query…> [--net]      the dropdown's suggestions; --net adds the provider's own search
   history <key> [tf] [--limit N] [--end UNIX] [--rows N]
                                a page of bars from the source the chart would use (no sample fallback)
+  quotes <key…>                last, previous close and change, from the source the watchlist would use
+  curve                        the Treasury curve now, a month and a year ago, and the source it came from
   listings [query]             what the Rayforce front lists, with coverage
   describe                     what the Rayforce front says it is, and whether its upstreams answer
 
@@ -84,6 +86,8 @@ async fn run(args: &[String]) -> Result<String> {
         "resolve" => resolve(rest).await,
         "search" => search(rest).await,
         "history" => history(rest).await,
+        "quotes" => quotes(rest).await,
+        "curve" => curve().await,
         "listings" => listings(rest).await,
         "describe" => describe().await,
         other => Err(Usage(format!("unknown command: {other}")).into()),
@@ -477,6 +481,116 @@ async fn history(args: &[String]) -> Result<String> {
     Ok(history_report(&source, &key, &a, &bars))
 }
 
+/// The quotes of `keys`: the ones the Rayforce front serves from it, the rest from the provider
+/// (no sample fallback), as the watchlist asks. Each answer says its source.
+async fn quotes(args: &[String]) -> Result<String> {
+    if args.is_empty() {
+        return Err(Usage("quotes needs market keys".into()).into());
+    }
+    let keys: Vec<String> = args.iter().map(|a| tr_data::security(a).key()).collect();
+    let (front, rest, address) = front_quotes(&keys).await?;
+    let mut sections = vec![(format!("rayforce front {address}"), front)];
+    if !rest.is_empty() {
+        let provider = tr_data::from_env_strict()?;
+        let from_provider = tr_data::MarketData::quotes(provider.as_ref(), &rest).await?;
+        sections.push((format!("provider {} (no sample fallback)", provider.name()), from_provider));
+    }
+    Ok(quotes_report(&keys, &sections))
+}
+
+/// The quotes the front serves, the keys it does not, and its address; nothing served when no front is
+/// configured, or when the build has no client.
+#[cfg(feature = "rayforce-history")]
+async fn front_quotes(keys: &[String]) -> Result<(Vec<Quote>, Vec<String>, String)> {
+    let Some(history) = crate::rayforce_history::History::configured()? else {
+        return Ok((Vec::new(), keys.to_vec(), String::new()));
+    };
+    let (mut served, mut rest) = (Vec::new(), Vec::new());
+    for key in keys {
+        if history.serves_at(key, Timeframe::D1).await {
+            served.push(key.clone());
+        } else {
+            rest.push(key.clone());
+        }
+    }
+    let quotes = if served.is_empty() { Vec::new() } else { history.quotes(&served).await? };
+    Ok((quotes, rest, history.address()))
+}
+
+#[cfg(not(feature = "rayforce-history"))]
+async fn front_quotes(keys: &[String]) -> Result<(Vec<Quote>, Vec<String>, String)> {
+    Ok((Vec::new(), keys.to_vec(), String::new()))
+}
+
+/// One line per key asked, in the order asked, under the source that answered it; a key no source
+/// answered says so.
+fn quotes_report(keys: &[String], sections: &[(String, Vec<Quote>)]) -> String {
+    let mut out = String::new();
+    for key in keys {
+        match sections.iter().find_map(|(source, quotes)| quotes.iter().find(|q| &q.symbol == key).map(|q| (source, q))) {
+            Some((source, q)) => {
+                let _ = writeln!(
+                    out,
+                    "{key:<18} last {:>10.4}  prev {:>10.4}  chg {:>+8.4} ({:>+6.2}%)  {}  {} closes  [{source}]",
+                    q.last,
+                    q.prev_close,
+                    q.change(),
+                    q.change_pct(),
+                    clock(q.ts),
+                    q.spark.len()
+                );
+            }
+            None => {
+                let _ = writeln!(out, "{key:<18} no source answered");
+            }
+        }
+    }
+    out
+}
+
+/// The Treasury curve, from the Rayforce front when one is configured and from the provider
+/// otherwise (which has no Treasury source: it says so).
+async fn curve() -> Result<String> {
+    match front_curves().await? {
+        Some((curves, address)) => Ok(curve_report(&format!("rayforce front {address}"), &curves)),
+        None => {
+            let provider = tr_data::from_env_strict()?;
+            let curves = tr_data::MarketData::yield_curves(provider.as_ref()).await?;
+            Ok(curve_report(&format!("provider {} (no sample fallback)", provider.name()), &curves))
+        }
+    }
+}
+
+#[cfg(feature = "rayforce-history")]
+async fn front_curves() -> Result<Option<(YieldCurves, String)>> {
+    match crate::rayforce_history::History::configured()? {
+        Some(history) => Ok(Some((history.yield_curves().await?, history.address()))),
+        None => Ok(None),
+    }
+}
+
+#[cfg(not(feature = "rayforce-history"))]
+async fn front_curves() -> Result<Option<(YieldCurves, String)>> {
+    Ok(None)
+}
+
+fn curve_report(source: &str, curves: &YieldCurves) -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "source     {source}");
+    for (label, curve) in [("now", Some(&curves.current)), ("a month ago", curves.month_ago.as_ref()), ("a year ago", curves.year_ago.as_ref())] {
+        match curve {
+            Some(curve) => {
+                let levels: Vec<String> = curve.points.iter().map(|p| format!("{} {:.2}", p.ticker, p.yield_pct)).collect();
+                let _ = writeln!(out, "{label:<12} {}  {}", clock(curve.ts), levels.join("  "));
+            }
+            None => {
+                let _ = writeln!(out, "{label:<12} none held");
+            }
+        }
+    }
+    out
+}
+
 fn front_address(front: &FrontView) -> &str {
     match front {
         FrontView::Up { address, .. } | FrontView::Down { address, .. } => address,
@@ -558,6 +672,43 @@ fn number(x: f64) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    fn quote(symbol: &str, last: f64, prev: f64) -> Quote {
+        Quote { symbol: symbol.into(), last, prev_close: prev, ts: 1_795_000_000, spark: vec![prev, last] }
+    }
+
+    #[test]
+    fn quotes_say_their_source_in_the_order_asked() {
+        let keys = vec!["US10Y Govt".to_string(), "AAPL".to_string(), "ZZZ".to_string()];
+        let sections = vec![
+            ("rayforce front 127.0.0.1:5017".to_string(), vec![quote("US10Y Govt", 4.94, 4.85)]),
+            ("provider yahoo+binance (no sample fallback)".to_string(), vec![quote("AAPL", 200.0, 198.0)]),
+        ];
+        let out = quotes_report(&keys, &sections);
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines.len(), 3, "{out}");
+        assert!(lines[0].starts_with("US10Y Govt") && lines[0].contains("+0.0900") && lines[0].ends_with("[rayforce front 127.0.0.1:5017]"), "{out}");
+        assert!(lines[1].starts_with("AAPL") && lines[1].contains("[provider yahoo+binance"), "{out}");
+        assert!(lines[2].contains("no source answered"), "a key nobody answered says so: {out}");
+    }
+
+    #[test]
+    fn the_curve_says_its_source_and_what_it_holds() {
+        use tr_data::{CurvePoint, YieldCurve};
+        let curve = |ts: i64, y2: f64| YieldCurve {
+            ts,
+            points: vec![
+                CurvePoint { ticker: "US2Y".into(), tenor_years: 2.0, yield_pct: y2 },
+                CurvePoint { ticker: "US10Y".into(), tenor_years: 10.0, yield_pct: y2 + 0.25 },
+            ],
+        };
+        let curves = YieldCurves { current: curve(1_795_000_000, 4.69), month_ago: Some(curve(1_792_000_000, 4.67)), year_ago: None };
+        let out = curve_report("rayforce front 127.0.0.1:5017", &curves);
+        assert!(out.starts_with("source     rayforce front 127.0.0.1:5017\n"), "{out}");
+        assert!(out.contains("now") && out.contains("US2Y 4.69  US10Y 4.94"), "{out}");
+        assert!(out.contains("a month ago") && out.contains("US2Y 4.67"), "{out}");
+        assert!(out.contains("a year ago   none held"), "a curve not held says so: {out}");
+    }
     use super::*;
     use tr_core::AssetClass;
 

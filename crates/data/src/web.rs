@@ -2,7 +2,7 @@
 //!
 //! A page can only read sources that allow cross-origin requests. Binance and Coinbase do,
 //! so crypto is live: REST history, quotes and order books. Yahoo,
-//! Treasury.gov, Alpaca and CoinDesk do not, so every other asset class comes from the
+//! Alpaca and CoinDesk do not, so every other asset class comes from the
 //! sample generator. Headlines, network search and HIP-3 market data are unavailable.
 //!
 //! TODO(web proxy): route equities, FX, indices, futures, Treasuries and news through a

@@ -82,7 +82,7 @@ gets the native title bar with traffic lights, window vibrancy behind the sideba
   | Asset class | History | Quotes |
   |---|---|---|
   | Crypto | Binance public REST (`data-api.binance.vision`, then `api.binance.com`), Coinbase Exchange fallback | Binance 24h ticker |
-  | US Treasuries | Treasury.gov daily par yield curve CSV (FRED fallback); Yahoo `^IRX/^FVX/^TNX/^TYX` intraday | Treasury.gov |
+  | US Treasuries | The Rayforce front (Treasury.gov's daily par yields, loaded server-side by dm's `ust` loader); Yahoo `^IRX/^FVX/^TNX/^TYX` intraday | The front (last two closes) |
   | FX, indices, futures | Yahoo Finance (`EURUSD=X`, `^GSPC`, `CL=F`) | Yahoo spark (batched) |
   | Stocks, ETFs | Alpaca when `APCA_API_KEY_ID`/`APCA_API_SECRET_KEY` are set, else Yahoo | Yahoo spark |
 
@@ -297,7 +297,7 @@ app/            eframe shell: command line, docked panes, chart widget, panels
   web/          the page that hosts the browser build
 crates/core     Bar/Series, timeframes, market keys + security catalog, indicators and their
                 registry (codes, parameters, panes, levels), sample data
-crates/data     MarketData trait; per-class router (Binance/Coinbase, Treasury.gov/FRED, Yahoo,
+crates/data     MarketData trait; per-class router (Binance/Coinbase, Yahoo,
                 Alpaca), sample provider with simulated ticks;
                 the browser router (crypto live, the rest sampled) and a tokio/browser task shim
 crates/chart    wgpu renderer, LOD pyramids, viewport math, axes, drawings, egui paint callback
@@ -360,7 +360,7 @@ cargo bench -p tr-core && cargo bench -p tr-chart
   a scanned paper filing, Senate search JSON (electronic, paper and amended reports) and PTR tables.
   An end-to-end refresh test covers discovery, roster joins, idempotency and alerts.
 - Data-source parsers are tested against captured responses: Binance klines/24h ticker/depth,
-  Coinbase candles/stats/book, Treasury.gov curve CSV, FRED CSV, Yahoo chart/spark/search. Market-key parsing, catalog search and symbol mapping per source are unit
+  Coinbase candles/stats/book, Yahoo chart/spark/search; the front client against a stub and the real engine. Market-key parsing, catalog search and symbol mapping per source are unit
   tested; opt-in live tests hit the real sources for every asset class.
 - Indicators are checked against reference values (Wilder's RSI example, hand-computed EMA, MACD,
   population-SD Bollinger, session VWAP) and hand-computed windows (stochastic, %R, CCI, WMA,

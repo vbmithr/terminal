@@ -3,7 +3,7 @@
 //! | class | history | quotes |
 //! |---|---|---|
 //! | Crypto | Binance klines (Coinbase fallback) | Binance 24h ticker |
-//! | Govt | Treasury.gov daily curve (FRED fallback); Yahoo `^TNX` etc. intraday | Treasury.gov |
+//! | Govt | the Rayforce front (daily and wider); Yahoo `^TNX` etc. intraday | the Rayforce front |
 //! | Equity/ETF | Alpaca if keyed, else Yahoo | Yahoo spark |
 //! | FX/Index/Comdty | Yahoo (`EURUSD=X`, `^GSPC`, `CL=F`) | Yahoo spark |
 //! | HIP-3 perps (`xyz:AAPL`) | — | — |
@@ -17,25 +17,22 @@ use tr_core::{AssetClass, Bar, Security, Timeframe, catalog};
 
 use crate::alpaca::AlpacaProvider;
 use crate::crypto::CryptoProvider;
-use crate::treasury::TreasuryProvider;
 use crate::yahoo::{YahooProvider, yahoo_symbol};
 use crate::{MarketData, NewsItem, OptionChain, OrderBook, Quote, SearchHit, YieldCurves, perp_unsupported, security};
 
 pub struct Markets {
     yahoo: YahooProvider,
     crypto: CryptoProvider,
-    treasury: TreasuryProvider,
     alpaca: Option<AlpacaProvider>,
     name: String,
 }
 
 impl Markets {
     pub fn new(alpaca: Option<AlpacaProvider>) -> Result<Self> {
-        let name = if alpaca.is_some() { "alpaca+yahoo+binance+ust" } else { "yahoo+binance+ust" }.to_string();
+        let name = if alpaca.is_some() { "alpaca+yahoo+binance" } else { "yahoo+binance" }.to_string();
         Ok(Self {
             yahoo: YahooProvider::new()?,
             crypto: CryptoProvider::new()?,
-            treasury: TreasuryProvider::new()?,
             alpaca,
             name,
         })
@@ -57,7 +54,13 @@ impl MarketData for Markets {
                 Some(y) => self.yahoo.history(y, tf, end, limit).await,
                 None => bail!("intraday yields are not available for {}; use D, W or M", sec.ticker),
             },
-            AssetClass::Govt => self.treasury.history(&sec, tf, end, limit).await,
+            // Treasury yields come from the Rayforce front (a `Govt` key it lists is its to serve): no
+            // built-in provider has the daily par curve, and a front that is not configured, or does not
+            // list this tenor, is said so, not answered with another source's number.
+            AssetClass::Govt => bail!(
+                "{} is served by the Rayforce front (data.rayforce in prefs.toml), which is not configured or does not list it",
+                sec.key()
+            ),
             AssetClass::Equity | AssetClass::Etf if self.alpaca.is_some() => {
                 let a = self.alpaca.as_ref().expect("checked");
                 match a.history(&sec.ticker, tf, end, limit).await {
@@ -70,19 +73,18 @@ impl MarketData for Markets {
     }
 
     async fn quotes(&self, symbols: &[String]) -> Result<Vec<Quote>> {
-        let (mut crypto, mut govt, mut other) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut crypto, mut other) = (Vec::new(), Vec::new());
         for key in symbols {
             let sec = security(key);
             match sec.class {
-                AssetClass::Perp => {}
+                // A perpetual has no quote here, and a Treasury yield's is the Rayforce front's.
+                AssetClass::Perp | AssetClass::Govt => {}
                 AssetClass::Crypto => crypto.push((key.clone(), sec)),
-                AssetClass::Govt => govt.push((key.clone(), sec)),
                 _ => other.push((key.clone(), sec)),
             }
         }
-        let (c, g, y) = tokio::join!(
+        let (c, y) = tokio::join!(
             async { if crypto.is_empty() { Ok(vec![]) } else { self.crypto.quotes(&crypto).await } },
-            async { if govt.is_empty() { Ok(vec![]) } else { self.treasury.quotes(&govt).await } },
             async {
                 if other.is_empty() {
                     return Ok(vec![]);
@@ -103,7 +105,7 @@ impl MarketData for Markets {
         );
         let mut out = Vec::new();
         let mut errors = Vec::new();
-        for r in [c, g, y] {
+        for r in [c, y] {
             match r {
                 Ok(q) => out.extend(q),
                 Err(e) => errors.push(format!("{e:#}")),
@@ -160,7 +162,7 @@ impl MarketData for Markets {
     }
 
     async fn yield_curves(&self) -> Result<YieldCurves> {
-        self.treasury.curves().await
+        bail!("the Treasury curve comes from the Rayforce front (data.rayforce in prefs.toml), which is not configured")
     }
 }
 
