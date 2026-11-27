@@ -75,6 +75,72 @@ is a string the front's configuration gives a listing, for a client whose keys a
 is looked up, never parsed, and is a convenience, not an identity. The display id
 `BFU/BTCUSDT` of a `front_listings` row is for display and search only.
 
+### The listing on the wire is qualified (decided 2026-11-27)
+
+What crosses the wire is already parsed. A `front_listings` row, and the `ref` a client sends
+back, carry the fields of the identity, not a string a client must read:
+
+| Field | Meaning | Example |
+|---|---|---|
+| `venue` | where it trades; says the product too | `'BFU` |
+| `symbol` | the venue's own symbol | `'BTCUSDT` |
+| `kind` | `'spot`, `'perp`, `'future` (later `'option`, …) | `'perp` |
+| `underlying` | what it tracks: `'crypto`, `'fx`, `'equity`, … | `'crypto` |
+| `margin` | the settlement asset of a derivative, else null | `'USDT` |
+| `expiry` | a dated future's last day, else null | null |
+
+The front passes these through from data and never infers one from a symbol's text. An alias
+(`BTCUSDT BFU Perp`) is only how a person types or reads the record: a client parses it once, at
+the edge, or builds it from the fields. The front therefore needs no generated aliases.
+
+**Where the fields come from.** From IH, the instrument handler, which keeps a point-in-time
+product record per listing (`proto/pb/dm/common/product.proto`: `Details.instrument` is a `Spot`
+with base and quote, or a `Derivative` with `underlying`, `expiry` and a kind of `LINEAR`,
+`INVERSE` or `QUANTO`; `GetProductHistory` serves it). The Binance adapter
+(`instrhandler/lib_binance/instr_binance.ml`) fills it so: BIN and BINUS are spot with base and
+quote tags; a BFU perpetual is a `LINEAR` future with no expiry (its delivery date, when it is
+settled, goes to `delisting`); a dated BFU future has the delivery date as `expiry`; BFC is an
+`INVERSE` future with `expiry` set from the venue's delivery date. What the Coinlake definition
+schema serves drops almost all of this: it carries the quantity unit, the scales and an
+`instrument_class` of `X` or `F`, and every other field is null
+(`doc/instrument-definition-backfill.md`). So the data exists in IH, and the gap is in the export.
+
+Open points, to check against IH's data before building on them: a BFC perpetual may carry a
+far-future delivery date as `expiry`, so "no expiry means perpetual" holds for BFU only; the
+Binance adapter does not set `underlying`, only the `base` and `quote` tags; margin is not a
+field, but follows from the kind (linear: the quote asset; inverse: the base); and IH's history
+starts when it started observing (2026), so listings that were delisted before then have no
+record.
+
+**How they reach the front: a Rayforce IPC endpoint on IH (decided 2026-11-27).** IH already
+serves its product cache over Async-RPC (`Product.RPC`, the `state_rpc` update stream), over
+Restate (`GetProductHistory`) and publishes each change on Aeron (`ProductUpdate`); a read-only
+Rayforce IPC endpoint is one more facade over the same cache, and the front already pulls from
+the bars service over IPC. The alternatives were rejected: IH linking a Rayforce client to push
+(IH then carries the reconnect and backoff of a peer that may be down), and a consumer of the
+Aeron `ProductUpdate` stream posting into a mirrored table (one more process, and a table that can
+drift from IH's). The pull needs no stream to join and no initial fill.
+
+- **IH.** A server half for the Rayforce wire: handshake, framing, one request in, one reply out.
+  `ocaml/lib/rayforce-ipc` has the value codec (`Column`, `Sym`, `Value`) and a client
+  connection, blocking and async, but no listener, so the listener is the new code. Read-only,
+  bound to the private network, with a bound on the request size; tested against a real Rayforce
+  client, as `test_tp_ingest.ml` tests the bridge. One call, `ih_listings`, answers a table of the
+  qualified fields (`venue symbol kind underlying margin expiry listing delisting status`),
+  mapped from `Product.t` in one place there: a `Derivative` with a `Future` kind and no expiry is
+  `'perp`; one with an expiry is `'future`; a `Spot` is `'spot`; margin is the quote asset for a
+  linear kind and the base for an inverse one. The front never decides any of this.
+- **The front.** `front_catalog` joins the bars catalog with the `ih_listings` answer and caches
+  it, refreshing when a lookup misses (as the generated-alias index does today). An IH that is
+  down costs a stale cache, not history serving. A listing IH has no record of is listed with
+  `kind` unknown, never labeled by a rule.
+- **Removed from the front** once this works: `front_kind_of`, the venue table, the generated
+  aliases and their index. The alias is built by the client from the fields.
+
+Checks before building, against IH's real records for the 30 loaded symbols on the dev host:
+the BFC perpetual's `expiry`; the `underlying` the Binance adapter does not set; and the extent
+of the pre-2026 gap.
+
 ### Key grammar (proposed)
 
 Terminal's command line reads `TICKER [market] YELLOWKEY`. The market slot is only `US` today;
@@ -110,6 +176,10 @@ Each phase is shippable and names what it lets us delete.
    by alias or by dict. *Left, in Terminal:* the command line and `Security` do not accept a
    key such as `BTCUSDT BFU Perp` yet, so no pane can hold one, and the dropdown does not list
    the front's listings.
+   *Revised (2026-11-27):* the generated aliases are a stopgap. The listing the front serves is
+   qualified (`kind`, `underlying`, `margin`, `expiry`), read from IH through an IPC endpoint
+   (see above), and Terminal derives the alias from the fields. Order: the IH endpoint and its
+   server half, the front's join, then Terminal's key and dropdown.
 2. **Current bars.** A scheduled append job, spot (BIN) and more symbols, and the gap after
    2026-10-10 closed (it needs the definition-boundary decision: a boundary at
    2026-10-11T17:59:37.8Z falls inside a 1-minute candle and the reconstruction refuses it).
@@ -177,6 +247,9 @@ vendor can plug in later.
 3. **Where the live stack runs.** Phases 3 to 5 need it, and the transient units on the laptop
    will not do.
 4. **The fate of the `MarketData` trait**: kept as a thin client of the front, or replaced.
+5. **The IPC server half**: a listener added to `ocaml/lib/rayforce-ipc`, or a minimal one inside
+   IH. The library is a public-facing codec, so keeping the server beside it is the cleaner
+   place; this is not decided.
 
 ## Constraints learned on the way
 
