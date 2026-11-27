@@ -1223,7 +1223,10 @@ impl TerminalApp {
             tracing::trace!(?key, ?m, action = ?self.prefs.hotkeys.action_for(key, m), "key press");
             let Some(action) = self.prefs.hotkeys.action_for(key, m) else { continue };
             let chorded = m.command || m.ctrl || m.alt;
-            if !chorded && !self.cmd.is_empty() {
+            // While the command line is being typed into, a plain key is the text's (Tab completes,
+            // the letters spell). Text left in a line nobody is typing into does not hold back a key
+            // that types nothing, such as Tab or an F-key: that was a dead end with no sign of why.
+            if !chorded && !self.cmd.is_empty() && (cmd_focused || Self::types_text(key)) {
                 continue;
             }
             // ⇧B / ⇧S type letters: never while the command line is being typed into.
@@ -1264,6 +1267,12 @@ impl TerminalApp {
                     self.focus_cmd = true;
                 }
             }
+        }
+        // Escape clears text left in a command line that is not focused, as it does in a focused one.
+        if !cmd_focused && !self.cmd.is_empty() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            self.cmd.clear();
+            self.suggestion = None;
+            return;
         }
         if !self.cmd.is_empty() || !self.focused_is_chart() {
             return;
@@ -1790,6 +1799,60 @@ mod tests {
         frame(&mut app, alt(true).into(), false);
         frame(&mut app, alt(false).into(), false);
         assert_eq!(symbol_of(&app, pane).as_deref(), Some("MSFT US Equity"), "status: {}", app.status);
+    }
+
+    /// Text left in a command line nobody is typing into (a stray letter, a click on a pane) must
+    /// not make Tab dead: it still moves between panes, and Escape clears the text.
+    #[test]
+    fn stray_text_in_an_unfocused_command_line_does_not_stop_tab() {
+        let mut app = test_app();
+        let ctx = egui::Context::default();
+        let before = app.focus;
+        app.cmd = "AAP".into();
+        press(&mut app, &ctx, Key::Tab, Modifiers::NONE);
+        assert_ne!(app.focus, before, "Tab still moves between panes");
+        assert_eq!(app.cmd, "AAP", "and leaves the text alone");
+        press(&mut app, &ctx, Key::Escape, Modifiers::NONE);
+        assert_eq!(app.cmd, "", "Escape clears the stray text");
+        let here = app.focus;
+        press(&mut app, &ctx, Key::Escape, Modifiers::NONE);
+        assert_eq!(app.focus, here, "with nothing to clear, Escape changes nothing here");
+    }
+
+    /// While the command line is focused, Tab is for its text and does not move the panes.
+    #[test]
+    fn tab_in_a_focused_command_line_with_text_is_not_a_pane_move() {
+        let mut app = test_app();
+        let ctx = egui::Context::default();
+        let id = egui::Id::new("command-line");
+        let mut text = String::new();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let mut frame = |app: &mut TerminalApp, events: Vec<Event>, ask: bool| {
+            let input = egui::RawInput { events, screen_rect: Some(screen), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                app.hotkeys(ui.ctx());
+                let field = egui::TextEdit::singleline(&mut text).id(id).lock_focus(true).show(ui);
+                if ask {
+                    field.response.request_focus();
+                }
+            });
+            out.textures_delta.clear();
+        };
+        frame(&mut app, vec![], true);
+        frame(&mut app, vec![], false);
+        assert_eq!(ctx.memory(|m| m.focused()), Some(id));
+        app.cmd = "AAP".into();
+        let before = app.focus;
+        let tab = |pressed| Event::Key {
+            key: Key::Tab,
+            physical_key: Some(Key::Tab),
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        frame(&mut app, vec![tab(true)], false);
+        frame(&mut app, vec![tab(false)], false);
+        assert_eq!(app.focus, before, "Tab belongs to the text being typed");
     }
 
     /// Tab visits every pane, not only the one showing in each group: the hidden tabs too, group by
