@@ -268,25 +268,33 @@ impl TerminalApp {
         }
         let suggestions = self.suggestions();
         // Claim navigation keys for the dropdown before the text field sees them.
-        let (sel_down, sel_up, complete) = if suggestions.is_empty() {
-            (false, false, false)
+        let at_end = cursor_at_end(ui.ctx(), Id::new("command-line"), &self.cmd);
+        let (sel_down, sel_up, tab_next, tab_prev, complete) = if suggestions.is_empty() {
+            (false, false, false, false, false)
         } else {
             ui.input_mut(|i| {
                 (
                     i.consume_key(Modifiers::NONE, Key::ArrowDown),
                     i.consume_key(Modifiers::NONE, Key::ArrowUp),
                     i.consume_key(Modifiers::NONE, Key::Tab),
+                    i.consume_key(Modifiers::SHIFT, Key::Tab),
+                    // Right completes the highlighted row, only at the end of the text, where it
+                    // would move the cursor nowhere.
+                    self.suggestion.is_some() && at_end && i.consume_key(Modifiers::NONE, Key::ArrowRight),
                 )
             })
         };
+        // Arrows stop at the ends; Tab and Shift+Tab wrap around.
         if sel_down {
             self.suggestion = Some(self.suggestion.map_or(0, |i| (i + 1).min(suggestions.len() - 1)));
         }
         if sel_up {
             self.suggestion = self.suggestion.and_then(|i| i.checked_sub(1));
         }
-        if complete {
-            let pick = &suggestions[self.suggestion.unwrap_or(0)];
+        if tab_next || tab_prev {
+            self.suggestion = cycle(self.suggestion, suggestions.len(), tab_prev);
+        }
+        if complete && let Some(pick) = self.suggestion.and_then(|i| suggestions.get(i)) {
             self.cmd = format!("{} ", pick.key);
             self.suggestion = None;
             self.focus_cmd = true;
@@ -493,9 +501,9 @@ impl TerminalApp {
                         ui.add_space(2.0);
                         ui.label(
                             RichText::new(if MAC {
-                                "↑ ↓ select   ⇥ complete   ↩ load"
+                                "↑ ↓ ⇥ select   → complete   ↩ load"
                             } else {
-                                "Up/Down select   Tab complete   Enter load"
+                                "Up/Down/Tab select   Right complete   Enter load"
                             })
                             .font(ui_font(10.5))
                             .color(muted()),
@@ -1007,9 +1015,46 @@ fn wants_search(q: &str) -> bool {
     q.trim().len() >= 2 && !is_function_command(q.trim())
 }
 
+/// The row highlighted after Tab (`back`: Shift+Tab) among `n` rows: the first (the last, going
+/// back) when none is, then onwards, wrapping around at the ends.
+fn cycle(selected: Option<usize>, n: usize, back: bool) -> Option<usize> {
+    if n == 0 {
+        return None;
+    }
+    Some(match (selected, back) {
+        (None, false) => 0,
+        (None, true) => n - 1,
+        (Some(i), false) => (i + 1) % n,
+        (Some(i), true) => (i + n - 1) % n,
+    })
+}
+
+/// Whether the text cursor of the field `id` is at the end of `text`, with nothing selected.
+fn cursor_at_end(ctx: &egui::Context, id: Id, text: &str) -> bool {
+    egui::TextEdit::load_state(ctx, id)
+        .and_then(|state| state.cursor.char_range())
+        .is_none_or(|range| range.primary.index == egui::text::CharIndex(text.chars().count()) && range.secondary == range.primary)
+}
+
 #[cfg(test)]
 mod search_tests {
-    use super::wants_search;
+    use super::{cycle, wants_search};
+
+    #[test]
+    fn tab_cycles_forward_and_wraps() {
+        assert_eq!(cycle(None, 3, false), Some(0));
+        assert_eq!(cycle(Some(0), 3, false), Some(1));
+        assert_eq!(cycle(Some(2), 3, false), Some(0));
+        assert_eq!(cycle(Some(0), 1, false), Some(0));
+    }
+
+    #[test]
+    fn shift_tab_cycles_back_and_wraps() {
+        assert_eq!(cycle(None, 3, true), Some(2));
+        assert_eq!(cycle(Some(2), 3, true), Some(1));
+        assert_eq!(cycle(Some(0), 3, true), Some(2));
+        assert_eq!(cycle(None, 0, false), None);
+    }
 
     #[test]
     fn a_listing_only_the_front_has_is_searched_for() {

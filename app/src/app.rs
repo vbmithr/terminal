@@ -1963,12 +1963,12 @@ mod tests {
         frame(&mut app, tab(false).into(), None);
         assert_eq!(app.focus, before, "Tab belongs to the field");
 
-        // The command line with text keeps Tab for completion.
+        // The command line with text keeps Tab for its dropdown.
         frame(&mut app, vec![], Some(line_id));
         app.cmd = "AAP".into();
         let before = app.focus;
         frame(&mut app, tab(false).into(), None);
-        assert_eq!(app.focus, before, "Tab completes the line");
+        assert_eq!(app.focus, before, "Tab is the line's dropdown");
     }
 
     /// Tab visits every pane, not only the one showing in each group: the hidden tabs too, group by

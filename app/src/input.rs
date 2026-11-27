@@ -1,7 +1,7 @@
 //! Who gets a key press.
 //!
 //! Keys are wanted by several parties at once: a binding being captured in Settings, the palette,
-//! a text field, the command line (whose Tab completes), the app's hotkeys, and the focused
+//! a text field, the command line (whose Tab cycles the dropdown), the app's hotkeys, and the focused
 //! chart. Deciding between them used to be spread over conditions in the window code, and every
 //! new key meant another case in it. This module is that decision and nothing else: given what has
 //! the keyboard ([`Context`]) and a press ([`Press`]), it says what the press does. It touches no
@@ -131,7 +131,7 @@ pub enum Focus {
     Nothing,
     /// The command line, empty: Tab is the app's (it moves between panes).
     CommandLineEmpty,
-    /// The command line with text: Tab completes it. Left to the line.
+    /// The command line with text: Tab cycles its dropdown. Left to the line.
     CommandLineText,
     /// Another text field: Tab is the field's, as in any form.
     TextField,
@@ -168,7 +168,7 @@ pub fn route_action(p: Press, cx: &Context, keymap: &Keymap, applies: impl Fn(Ac
     let chorded = p.mods.command || p.mods.ctrl || p.mods.alt;
     let letter = !chorded && types_text(p.key);
     let in_command_line = cx.keyboard == Keyboard::CommandLine;
-    // A plain key while text is being typed is the text's: Tab completes, the letters spell. Text
+    // A plain key while text is being typed is the text's: Tab cycles the dropdown, the letters spell. Text
     // left in a line nobody is typing into holds back only a key that would type something, not
     // Tab or an F-key.
     if !chorded && cx.cmd_has_text && (in_command_line || letter) {
@@ -246,7 +246,7 @@ mod tests {
         // Nothing is typed into: Tab moves between panes, with or without stray text.
         assert_eq!(action(tab, cx(Panes, false, false)), run(Action::NextPane));
         assert_eq!(action(tab, cx(Panes, true, false)), run(Action::NextPane), "stray text does not hold it back");
-        // The command line is being typed into: Tab is the text's (it completes).
+        // The command line is being typed into: Tab is the text's (it cycles the dropdown).
         assert_eq!(action(tab, cx(CommandLine, true, false)), ActionRoute::None);
         // The command line is focused and empty: Tab still moves between panes.
         assert_eq!(action(tab, cx(CommandLine, false, false)), run(Action::NextPane));
@@ -386,7 +386,7 @@ mod tests {
     fn the_app_owns_tab_unless_a_text_field_is_being_edited() {
         assert!(Focus::Nothing.app_owns_tab());
         assert!(Focus::CommandLineEmpty.app_owns_tab());
-        assert!(!Focus::CommandLineText.app_owns_tab(), "Tab completes the line");
+        assert!(!Focus::CommandLineText.app_owns_tab(), "Tab is the line's dropdown");
         assert!(!Focus::TextField.app_owns_tab(), "Tab moves between the fields of a form");
     }
 
