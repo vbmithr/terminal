@@ -143,18 +143,30 @@ drift from IH's). The pull needs no stream to join and no initial fill.
 - **Removed from the front** once this works: `front_kind_of`, the venue table, the generated
   aliases and their index. The alias is built by the client from the fields.
 
-Checks against IH's real records for the 30 loaded symbols, on the dev host, before the front
-relies on them. Two are known from the adapter's code and not yet seen in data:
+Checked against IH's real records on the dev host (2026-11-27, 75,151 listings over 26 venues):
 
-- **TradFi perpetuals read as dated futures.** Binance has a `TRADIFI_PERPETUAL` contract type
-  (`Sym.ContractType.TradPerp`); `instr_binance.ml` makes only `Perpetual` a perpetual, so a
-  `TradPerp` takes the dated branch and carries the venue's delivery date as its `expiry`, and
-  `ih_listings` would call it a `future`. These are probably the 10 non-crypto BFU perpetuals
-  (metals, oil, stocks, ETF-like). If so, the fix is in the adapter, not in the front or in a
-  rule on the expiry's value.
-- **BFC perpetuals**, which the adapter always gives an `expiry` from the delivery date, have
-  the same problem.
-- The extent of the pre-2026 gap, and whether `base` and `quote` are set for every venue.
+- **The 30 loaded BFU symbols are all there and all `perp`** with no expiry, margin in the quote
+  asset (USDT or USDC), status `active`. That includes the ten non-crypto ones (XAU, XAG, CL,
+  BZ, SNDK, MU, SKHYNIX, SOXL, KORU, SPCX). The risk read from the adapter's code, that
+  `TRADIFI_PERPETUAL` would read as a dated future, did not show up in the data.
+- **COIN-M perpetuals read as `perp`** with no expiry, margin in the base asset (`AAVEUSD_PERP`,
+  margin `AAVE`), so the BFC risk did not show up either. BFC also lists a price index per
+  asset (`AAVEUSD`, kind `index`, no base or quote): not a tradable listing, so the front leaves
+  `index` out of `front_listings`.
+- **A dated future's name does not say it is one.** `ANTHROPICUSDT` on BFU is a `future` with an
+  expiry of 2026-11-17 and status `disabled`, and no underscore. A rule on the symbol's text
+  would have called it a perpetual, which is the case for reading the fields.
+- **`status` is the venue's last report, not the truth now.** `BTCUSDT_260925` expired in
+  September and still reads `active`, with `expiry` and a `delisting` of the moment IH noticed
+  it gone. A client decides whether a listing is live from `expiry` and `delisting` against the
+  clock, not from `status` alone.
+- **Coverage:** every `perp` or `future` row has a margin, and no non-index row has an empty
+  base. IH holds 7 BFU and 15 BFC dated futures, against the 53 in the klines archive: IH only
+  knows what it has observed since 2026, so a listing delisted earlier has no record.
+- **Freshness:** `observed` runs from 2026-08-22 to the moment of the check.
+
+Still open: how the front treats a listing IH does not know (the archive's older dated
+futures): listed with `kind` unknown, or left out.
 
 ### Key grammar (proposed)
 
