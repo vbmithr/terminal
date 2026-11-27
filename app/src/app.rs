@@ -52,6 +52,7 @@ const SEARCH_WAKE_MARGIN: Duration = Duration::from_millis(40);
 /// is asked for at the moment the pause ends (and `periodic` asks again if a frame comes too early):
 /// without it the request waited for the next heartbeat, up to half a second late.
 fn queue_search(pending: &mut Option<(String, Instant)>, ctx: &egui::Context, query: String) {
+    tracing::debug!(target: "search", %query, "queued");
     *pending = Some((query, Instant::now()));
     ctx.request_repaint_after(SEARCH_DEBOUNCE + SEARCH_WAKE_MARGIN);
 }
@@ -1110,7 +1111,10 @@ impl TerminalApp {
                 }
                 Response::Status(s) => self.status = s,
                 Response::Curves(c) => self.curves = Some(c),
-                Response::SearchHits { query, hits } => self.net_hits = (query, hits),
+                Response::SearchHits { query, hits } => {
+                    tracing::debug!(target: "search", %query, hits = hits.len(), first = ?hits.first().map(|h| h.key.as_str()), "received");
+                    self.net_hits = (query, hits);
+                }
                 Response::SymbolChecked { symbol, error } => {
                     // Only the last symbol typed goes ahead; an older answer is dropped.
                     if let Some((_, cmd, open_in)) = self.pending_nav.take_if(|(key, ..)| *key == symbol) {
@@ -1485,6 +1489,8 @@ impl TerminalApp {
         if let Some((q, at)) = &self.search_pending {
             let waited = at.elapsed();
             if waited > SEARCH_DEBOUNCE {
+                // `waited` far above the debounce is a frame that came late; `frame_ms` is how long frames take.
+                tracing::debug!(target: "search", query = %q, waited_ms = waited.as_millis() as u64, frame_ms = self.perf_dt_ms, "sent");
                 self.worker.send(Request::Search(q.clone()));
                 self.search_pending = None;
             } else {

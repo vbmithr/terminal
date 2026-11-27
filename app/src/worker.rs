@@ -780,6 +780,7 @@ async fn handle(s: &Arc<Shared>, req: Request) {
             s.send(Response::OrderBook { pane, symbol, ask, book });
         }
         Request::Search(query) => {
+            let started = std::time::Instant::now();
             // The front's own listings first: they are what a venue key opens. The provider's
             // hits follow, without repeating a key.
             #[allow(unused_mut)]
@@ -789,6 +790,7 @@ async fn handle(s: &Arc<Shared>, req: Request) {
                 hits = history.hits(&query, 8).await;
                 // The front answers from its cached listings, at once; the provider's search is a
                 // network round trip. The front's rows go out first, so they are not held back by it.
+                tracing::debug!(target: "search", %query, front_hits = hits.len(), took_ms = started.elapsed().as_millis() as u64, "front answered");
                 if !hits.is_empty() {
                     s.send(Response::SearchHits { query: query.clone(), hits: hits.clone() });
                 }
@@ -798,6 +800,7 @@ async fn handle(s: &Arc<Shared>, req: Request) {
                     hits.push(hit);
                 }
             }
+            tracing::debug!(target: "search", %query, hits = hits.len(), took_ms = started.elapsed().as_millis() as u64, "provider answered");
             s.send(Response::SearchHits { query, hits });
         }
     }
