@@ -379,7 +379,9 @@ impl TerminalApp {
         }
         let at = order.iter().position(|&p| p == self.focus).unwrap_or(0) as i32;
         let n = order.len() as i32;
+        let from = self.focus;
         self.focus = order[(at + dir).rem_euclid(n) as usize];
+        tracing::trace!(?order, from, to = self.focus, dir, "cycle focus");
     }
 
     /// Ctrl+PageDown and Ctrl+PageUp: make the tab `delta` places from the focused one the active
