@@ -242,10 +242,22 @@ Each phase is shippable and names what it lets us delete.
    *Left:* a friendlier venue name beside its code in the dropdown, and the live feed, which a
    front-served chart still does not have (phase 4).
 2. **Current bars.** A scheduled append job, spot (BIN) and more symbols, and the gap after
-   2026-10-10 closed (it needs the definition-boundary decision: a boundary at
-   2026-10-11T17:59:37.8Z falls inside a 1-minute candle and the reconstruction refuses it).
-   `front_describe` reports each listing's last bar. Then Binance and Coinbase history can go.
-   Exit: `terminal cli history` shows the front for every crypto key, and the data is fresh.
+   2026-10-10 closed. `front_listings` reports each listing's last bar. Then Binance and Coinbase
+   history can go. Exit: `terminal cli history` shows the front for every crypto key, and the data
+   is fresh.
+   *Append tool done (2026-11-27, dm `d29d52a48`):* `scripts/rayforce-klines/append.sh` asks the
+   Coinlake API only for what a bars database lacks and appends it as new partitions
+   (`rfl/append.rfl`), without a rebuild; a row already held is never appended twice, so a rerun
+   adds nothing; tested with exports that overlap, bring a new symbol and use wider integers, and
+   against the bars service. A daily systemd timer is documented in the rftp README, not installed.
+   *Left, and blocked on the gateway (fafnir, `10.0.0.6`, over `wg0`) being reachable:* the catch-up
+   itself. The gap is bridged by two windows that leave out the one candle at the instrument-definition
+   change (2026-10-11T17:59:37.8Z falls inside the 17:59 candle, which the API refuses to mix), so
+   that minute stays a gap in the bars, never a made-up bar:
+   `append.sh -r ~/bars-root/BFU/1m -W 2026-10-10:2026-10-11T17:59:00 -W 2026-10-11T18:00:00:<today>`.
+   Then BIN spot and more symbols (a new database per venue and resolution, built with
+   `replay.sh`), enabling the timer, and only then the Rust Binance and Coinbase history adapters,
+   whose keys (`BTCUSD Curncy`) must first map to front listings.
 3. **Quotes.** A batch `front_quotes` with last, previous close and per-field staleness, first
    from bars and then from `quotes.rfl`. Removes crypto quotes.
 4. **Live.** A push channel from the tickerplant through the front for the open chart's
