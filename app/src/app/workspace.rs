@@ -382,6 +382,46 @@ impl TerminalApp {
         self.focus = order[(at + dir).rem_euclid(n) as usize];
     }
 
+    /// Ctrl+PageDown and Ctrl+PageUp: make the tab `delta` places from the focused one the active
+    /// tab of its group, wrapping round.
+    pub(super) fn step_tab(&mut self, delta: i32) {
+        let Some(from) = self.focused_visible() else { return };
+        match self.dock.step_tab(from, delta) {
+            Some(to) => {
+                self.focus = to;
+                if let Some(i) = self.idx(to) {
+                    self.status = self.panes[i].display_title();
+                }
+            }
+            None => self.status = "This group has only one tab".into(),
+        }
+    }
+
+    /// Ctrl+Alt+Arrows: focus the pane nearest the focused one in `heading`. The geometry comes from
+    /// the dock tree (shares of a reference rectangle), so it needs no frame to have been drawn.
+    pub(super) fn focus_toward(&mut self, heading: crate::dock::Heading) {
+        let Some(from) = self.focused_visible() else { return };
+        let reference = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0));
+        let (groups, _) = self.dock.layout(reference, 0.0);
+        match crate::dock::neighbour(&groups, from, heading) {
+            Some(to) => {
+                self.focus = to;
+                if let Some(i) = self.idx(to) {
+                    self.status = self.panes[i].display_title();
+                }
+            }
+            None => {
+                let there = match heading {
+                    crate::dock::Heading::Left => "to the left",
+                    crate::dock::Heading::Right => "to the right",
+                    crate::dock::Heading::Up => "above",
+                    crate::dock::Heading::Down => "below",
+                };
+                self.status = format!("No pane {there}");
+            }
+        }
+    }
+
     fn ensure_focus(&mut self) {
         if self.idx(self.focus).is_none() {
             self.focus = self.focus_order().first().copied().unwrap_or(0);

@@ -97,6 +97,52 @@ impl Group {
     }
 }
 
+/// A direction on screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Heading {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+/// The pane to focus when moving from the group holding `from` toward `heading`: the active tab of
+/// the nearest group that lies entirely that way (a group beside it, not above it, is not "above").
+/// Groups that overlap the current one across the direction of travel are preferred (moving right
+/// from a tall group lands beside it, not on a distant corner); among them the nearest wins, then
+/// the one best aligned, then the first in layout order. `None` when nothing lies that way.
+pub fn neighbour(groups: &[Group], from: PaneId, heading: Heading) -> Option<PaneId> {
+    let here = groups.iter().find(|g| g.panes.contains(&from))?;
+    let (c, vertical) = (here.rect.center(), matches!(heading, Heading::Up | Heading::Down));
+    // The space between the current group's edge and the other's, on the side of travel: zero when
+    // they touch, negative when they overlap along it.
+    let gap = |r: Rect| match heading {
+        Heading::Left => here.rect.left() - r.right(),
+        Heading::Right => r.left() - here.rect.right(),
+        Heading::Up => here.rect.top() - r.bottom(),
+        Heading::Down => r.top() - here.rect.bottom(),
+    };
+    let overlaps = |r: Rect| {
+        if vertical {
+            r.left() < here.rect.right() && r.right() > here.rect.left()
+        } else {
+            r.top() < here.rect.bottom() && r.bottom() > here.rect.top()
+        }
+    };
+    let misalignment = |r: Rect| if vertical { (r.center().x - c.x).abs() } else { (r.center().y - c.y).abs() };
+    groups
+        .iter()
+        .filter(|g| !std::ptr::eq(*g, here) && gap(g.rect) >= -0.5)
+        .min_by(|a, b| {
+            let key = |g: &Group| (!overlaps(g.rect), gap(g.rect), misalignment(g.rect));
+            let (ka, kb) = (key(a), key(b));
+            ka.0.cmp(&kb.0)
+                .then(ka.1.partial_cmp(&kb.1).unwrap_or(std::cmp::Ordering::Equal))
+                .then(ka.2.partial_cmp(&kb.2).unwrap_or(std::cmp::Ordering::Equal))
+        })
+        .and_then(Group::active_pane)
+}
+
 /// A draggable boundary between children `index` and `index + 1` of the split at `path`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Divider {
@@ -212,6 +258,17 @@ impl Node {
             return true;
         }
         false
+    }
+
+    /// Make the tab `delta` places from `id` the active one in its group, wrapping round, and return
+    /// it. `None` when `id` is not docked or is the only tab of its group.
+    pub fn step_tab(&mut self, id: PaneId, delta: i32) -> Option<PaneId> {
+        let path = self.find(id)?;
+        let Some(Node::Tabs { panes, active }) = self.get_mut(&path) else { return None };
+        let n = i32::try_from(panes.len()).ok().filter(|&n| n > 1)?;
+        let at = i32::try_from(panes.iter().position(|&p| p == id)?).ok()?;
+        *active = (at + delta).rem_euclid(n) as usize;
+        panes.get(*active).copied()
     }
 
     /// Swap pane `old` for `new` in place (same tab slot).
@@ -605,5 +662,80 @@ mod tests {
         assert_eq!(n.panes(), vec![1, 20]);
         n.remap(&|p| (p != 1).then_some(p + 100));
         assert_eq!(n, Node::leaf(120));
+    }
+
+    /// One group on the left, two stacked on the right: `1 | 2 over 3`.
+    fn three_groups() -> (Node, Vec<Group>) {
+        let tree =
+            Node::split(Dir::Row, vec![Node::leaf(1), Node::split(Dir::Column, vec![Node::leaf(2), Node::leaf(3)])]);
+        let (groups, _) = tree.layout(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 800.0)), 0.0);
+        (tree, groups)
+    }
+
+    #[test]
+    fn moving_toward_a_side_lands_on_the_neighbour_there() {
+        let (_, g) = three_groups();
+        assert_eq!(neighbour(&g, 2, Heading::Left), Some(1));
+        assert_eq!(neighbour(&g, 3, Heading::Left), Some(1));
+        assert_eq!(neighbour(&g, 2, Heading::Down), Some(3));
+        assert_eq!(neighbour(&g, 3, Heading::Up), Some(2));
+        // From the tall group on the left, either right-hand group lies beside it; the first in
+        // layout order wins the tie.
+        assert_eq!(neighbour(&g, 1, Heading::Right), Some(2));
+        // Nothing lies beyond an edge.
+        assert_eq!(neighbour(&g, 1, Heading::Left), None);
+        assert_eq!(neighbour(&g, 2, Heading::Right), None);
+        assert_eq!(neighbour(&g, 2, Heading::Up), None);
+        assert_eq!(neighbour(&g, 3, Heading::Down), None);
+        // A group beside is not above or below: the tall one on the left has nothing over it.
+        assert_eq!(neighbour(&g, 1, Heading::Up), None);
+        assert_eq!(neighbour(&g, 1, Heading::Down), None);
+        assert_eq!(neighbour(&g, 99, Heading::Left), None, "a pane that is not docked");
+    }
+
+    #[test]
+    fn moving_prefers_the_group_beside_over_one_off_to_the_side() {
+        // 1 | 2 over 3 over a wide 4 beneath both columns: from 2 going down lands on 3, not 4.
+        let tree = Node::split(
+            Dir::Column,
+            vec![
+                Node::split(
+                    Dir::Row,
+                    vec![Node::leaf(1), Node::split(Dir::Column, vec![Node::leaf(2), Node::leaf(3)])],
+                ),
+                Node::leaf(4),
+            ],
+        );
+        let (g, _) = tree.layout(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 800.0)), 0.0);
+        assert_eq!(neighbour(&g, 2, Heading::Down), Some(3));
+        assert_eq!(neighbour(&g, 3, Heading::Down), Some(4));
+        assert_eq!(neighbour(&g, 1, Heading::Down), Some(4));
+        assert_eq!(
+            neighbour(&g, 4, Heading::Up),
+            Some(1),
+            "from the wide group up: the first of the nearest, beside each other"
+        );
+    }
+
+    #[test]
+    fn a_group_lands_on_its_active_tab() {
+        let mut tree = Node::split(Dir::Row, vec![Node::leaf(1), Node::Tabs { panes: vec![2, 3, 4], active: 1 }]);
+        let (g, _) = tree.layout(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 800.0)), 0.0);
+        assert_eq!(neighbour(&g, 1, Heading::Right), Some(3), "the tab that is showing");
+        tree.activate(4);
+        let (g, _) = tree.layout(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 800.0)), 0.0);
+        assert_eq!(neighbour(&g, 1, Heading::Right), Some(4));
+    }
+
+    #[test]
+    fn tabs_step_round_within_their_group() {
+        let mut tree = Node::split(Dir::Row, vec![Node::leaf(9), Node::Tabs { panes: vec![1, 2, 3], active: 0 }]);
+        assert_eq!(tree.step_tab(1, 1), Some(2));
+        assert_eq!(tree.visible(), vec![9, 2], "the group now shows tab 2");
+        assert_eq!(tree.step_tab(2, 1), Some(3));
+        assert_eq!(tree.step_tab(3, 1), Some(1), "wraps to the first");
+        assert_eq!(tree.step_tab(1, -1), Some(3), "and back round to the last");
+        assert_eq!(tree.step_tab(9, 1), None, "a group of one tab has nowhere to go");
+        assert_eq!(tree.step_tab(77, 1), None, "a pane that is not docked");
     }
 }

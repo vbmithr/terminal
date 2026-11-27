@@ -1218,6 +1218,9 @@ impl TerminalApp {
         // Chorded bindings (⌘, Ctrl, Alt) work even while the command line has text.
         let mut swallow_text = false;
         for &(key, m) in &presses {
+            // `RUST_LOG=terminal=trace` shows every chord that reaches the app and what it hit, to
+            // tell a key the window system never delivered from one the app did not act on.
+            tracing::trace!(?key, ?m, action = ?self.prefs.hotkeys.action_for(key, m), "key press");
             let Some(action) = self.prefs.hotkeys.action_for(key, m) else { continue };
             let chorded = m.command || m.ctrl || m.alt;
             if !chorded && !self.cmd.is_empty() {
@@ -1360,6 +1363,12 @@ impl TerminalApp {
             A::Magnet => self.with_chart(|c, _| c.magnet = !c.magnet),
             A::SymbolBack => self.step_symbol(true),
             A::SymbolForward => self.step_symbol(false),
+            A::NextTab => self.step_tab(1),
+            A::PrevTab => self.step_tab(-1),
+            A::FocusLeft => self.focus_toward(crate::dock::Heading::Left),
+            A::FocusRight => self.focus_toward(crate::dock::Heading::Right),
+            A::FocusUp => self.focus_toward(crate::dock::Heading::Up),
+            A::FocusDown => self.focus_toward(crate::dock::Heading::Down),
             a => {
                 if let Some(spec) = a.panel_spec() {
                     self.apply(Function::NewPanel(spec.into()));
@@ -1703,6 +1712,136 @@ mod tests {
         assert_eq!(symbol_of(&app, pane).as_deref(), Some("TSLA US Equity"), "nothing ahead after a new symbol");
         app.step_symbol(true);
         assert_eq!(symbol_of(&app, pane).as_deref(), Some("MSFT US Equity"));
+    }
+
+    /// Run one frame of the app's hotkey handling over these key events, as the window would deliver
+    /// them: the modifier change first, then the key.
+    fn press(app: &mut TerminalApp, ctx: &egui::Context, key: Key, modifiers: Modifiers) {
+        let input = egui::RawInput {
+            events: vec![
+                Event::ModifiersChanged(modifiers),
+                Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers },
+                Event::Key { key, physical_key: Some(key), pressed: false, repeat: false, modifiers },
+                Event::ModifiersChanged(Modifiers::NONE),
+            ],
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| app.hotkeys(ui.ctx()));
+        output.textures_delta.clear();
+    }
+
+    /// The keys, not the method: Alt+Left and Alt+Right reach the app's hotkey handling and step
+    /// the focused pane, with the command line focused as it is in use.
+    #[test]
+    fn alt_left_and_alt_right_step_the_focused_pane() {
+        let mut app = test_app();
+        let ctx = egui::Context::default();
+        let pane = app.focus;
+        let first = symbol_of(&app, pane).expect("a symbol");
+        app.open_security("MSFT");
+        app.open_security("NVDA");
+        press(&mut app, &ctx, Key::ArrowLeft, Modifiers::ALT);
+        assert_eq!(symbol_of(&app, pane).as_deref(), Some("MSFT US Equity"), "status: {}", app.status);
+        press(&mut app, &ctx, Key::ArrowLeft, Modifiers::ALT);
+        assert_eq!(symbol_of(&app, pane), Some(first));
+        press(&mut app, &ctx, Key::ArrowRight, Modifiers::ALT);
+        assert_eq!(symbol_of(&app, pane).as_deref(), Some("MSFT US Equity"));
+    }
+
+    /// The same with the command line focused, which is where the keyboard is after Enter: the
+    /// hotkeys run first in the frame, then the field is drawn, as the window does it.
+    #[test]
+    fn alt_left_works_while_the_command_line_has_focus() {
+        let mut app = test_app();
+        let ctx = egui::Context::default();
+        let pane = app.focus;
+        app.open_security("MSFT");
+        app.open_security("NVDA");
+        let mut text = String::new();
+        let id = egui::Id::new("command-line");
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let mut frame = |app: &mut TerminalApp, events: Vec<Event>, ask_focus: bool| {
+            let input = egui::RawInput { events, screen_rect: Some(screen), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                app.hotkeys(ui.ctx());
+                let field = egui::TextEdit::singleline(&mut text).id(id).show(ui);
+                if ask_focus {
+                    field.response.request_focus();
+                }
+            });
+            out.textures_delta.clear();
+        };
+        frame(&mut app, vec![], true);
+        frame(&mut app, vec![], false);
+        assert_eq!(ctx.memory(|m| m.focused()), Some(id), "the command line has the focus");
+        let alt = |pressed| {
+            [
+                Event::ModifiersChanged(Modifiers::ALT),
+                Event::Key {
+                    key: Key::ArrowLeft,
+                    physical_key: Some(Key::ArrowLeft),
+                    pressed,
+                    repeat: false,
+                    modifiers: Modifiers::ALT,
+                },
+            ]
+        };
+        frame(&mut app, alt(true).into(), false);
+        frame(&mut app, alt(false).into(), false);
+        assert_eq!(symbol_of(&app, pane).as_deref(), Some("MSFT US Equity"), "status: {}", app.status);
+    }
+
+    /// Ctrl+PageDown and Ctrl+PageUp go from tab to tab in the focused group, round the ends; a
+    /// group of one tab says so.
+    #[test]
+    fn page_down_and_page_up_move_between_the_tabs_of_a_group() {
+        let mut app = test_app();
+        let ctx = egui::Context::default();
+        let first = app.focus;
+        press(&mut app, &ctx, Key::PageDown, Modifiers::COMMAND);
+        assert_eq!(app.focus, first, "one tab: nowhere to go");
+        assert!(app.status.contains("only one tab"), "{}", app.status);
+        app.open_security_in_new_tab("MSFT");
+        let second = app.focus;
+        assert_ne!(second, first);
+        assert!(app.dock.find(first) == app.dock.find(second), "the new tab is in the same group");
+        press(&mut app, &ctx, Key::PageUp, Modifiers::COMMAND);
+        assert_eq!(app.focus, first, "back to the first tab");
+        assert_eq!(app.dock.visible().into_iter().filter(|&p| p == first).count(), 1, "and it is the one showing");
+        press(&mut app, &ctx, Key::PageDown, Modifiers::COMMAND);
+        assert_eq!(app.focus, second);
+        press(&mut app, &ctx, Key::PageDown, Modifiers::COMMAND);
+        assert_eq!(app.focus, first, "wraps round");
+    }
+
+    /// Ctrl+Alt+Arrows go from pane to pane by direction, and say so at an edge.
+    #[test]
+    fn ctrl_alt_arrows_move_between_panes_by_direction() {
+        let mut app = test_app();
+        let ctx = egui::Context::default();
+        let left = app.focus;
+        // A dock of our own: the default workspace has more groups than this test is about.
+        app.dock = crate::dock::Node::leaf(left);
+        let right = app.new_pane(PaneKind::Watchlist);
+        app.dock_pane(right, Some(left), crate::dock::Zone::Right);
+        let below = app.new_pane(PaneKind::Alerts);
+        app.dock_pane(below, Some(right), crate::dock::Zone::Bottom);
+        let keys = Modifiers::COMMAND | Modifiers::ALT;
+        app.focus = left;
+        press(&mut app, &ctx, Key::ArrowRight, keys);
+        assert_eq!(app.focus, right);
+        press(&mut app, &ctx, Key::ArrowDown, keys);
+        assert_eq!(app.focus, below);
+        press(&mut app, &ctx, Key::ArrowDown, keys);
+        assert_eq!(app.focus, below, "nothing below it");
+        assert!(app.status.contains("No pane below"), "{}", app.status);
+        press(&mut app, &ctx, Key::ArrowLeft, keys);
+        assert_eq!(app.focus, left);
+        press(&mut app, &ctx, Key::ArrowLeft, keys);
+        assert!(app.status.contains("No pane to the left"), "{}", app.status);
+        press(&mut app, &ctx, Key::ArrowUp, keys);
+        assert!(app.status.contains("No pane above"), "{}", app.status);
     }
 
     /// A pane that shows no security has no symbol history, and says so instead of failing.

@@ -239,6 +239,12 @@ pub enum Action {
     Magnet,
     SymbolBack,
     SymbolForward,
+    NextTab,
+    PrevTab,
+    FocusLeft,
+    FocusRight,
+    FocusUp,
+    FocusDown,
     Layout1,
     Layout2,
     Layout3,
@@ -251,7 +257,7 @@ pub enum Action {
 }
 
 impl Action {
-    pub const ALL: [Action; 50] = [
+    pub const ALL: [Action; 56] = [
         Action::Help,
         Action::Congress,
         Action::Politicians,
@@ -293,6 +299,12 @@ impl Action {
         Action::Magnet,
         Action::SymbolBack,
         Action::SymbolForward,
+        Action::NextTab,
+        Action::PrevTab,
+        Action::FocusLeft,
+        Action::FocusRight,
+        Action::FocusUp,
+        Action::FocusDown,
         Action::Layout1,
         Action::Layout2,
         Action::Layout3,
@@ -349,6 +361,12 @@ impl Action {
             Action::Magnet => "Toggle magnet".into(),
             Action::SymbolBack => "Previous symbol in this pane".into(),
             Action::SymbolForward => "Next symbol in this pane".into(),
+            Action::NextTab => "Next tab in this group".into(),
+            Action::PrevTab => "Previous tab in this group".into(),
+            Action::FocusLeft => "Focus the pane to the left".into(),
+            Action::FocusRight => "Focus the pane to the right".into(),
+            Action::FocusUp => "Focus the pane above".into(),
+            Action::FocusDown => "Focus the pane below".into(),
             a => format!("Switch to layout {}", a.layout_slot().unwrap_or(0) + 1),
         }
     }
@@ -371,6 +389,12 @@ impl Action {
             | A::Settings
             | A::SymbolBack
             | A::SymbolForward
+            | A::NextTab
+            | A::PrevTab
+            | A::FocusLeft
+            | A::FocusRight
+            | A::FocusUp
+            | A::FocusDown
             | A::CommandPalette => "Workspace",
             a if a.layout_slot().is_some() || a == A::SaveLayout => "Layouts",
             A::DrawTrendline
@@ -589,6 +613,13 @@ impl Default for Keymap {
         bind(Action::Magnet, "Alt+M");
         bind(Action::SymbolBack, "Alt+Left");
         bind(Action::SymbolForward, "Alt+Right");
+        // Tabs of a group like a browser's; panes by direction beside the other ⌘⌥ workspace keys.
+        bind(Action::NextTab, "Cmd+PageDown");
+        bind(Action::PrevTab, "Cmd+PageUp");
+        bind(Action::FocusLeft, "Cmd+Alt+Left");
+        bind(Action::FocusRight, "Cmd+Alt+Right");
+        bind(Action::FocusUp, "Cmd+Alt+Up");
+        bind(Action::FocusDown, "Cmd+Alt+Down");
         // ⌘1…⌘9, ⌘0 open panels; ⌥1…⌥9 switch saved layouts.
         bind(Action::NewOptions, "Cmd+Shift+O");
         bind(Action::SwapSidebarSide, "Cmd+Alt+S");
@@ -789,6 +820,13 @@ mod tests {
         assert_eq!(k.action_for(Key::K, Modifiers::COMMAND), Some(Action::CommandPalette));
         assert_eq!(k.action_for(Key::ArrowLeft, Modifiers::ALT), Some(Action::SymbolBack));
         assert_eq!(k.action_for(Key::ArrowRight, Modifiers::ALT), Some(Action::SymbolForward));
+        assert_eq!(k.action_for(Key::PageDown, Modifiers::COMMAND), Some(Action::NextTab));
+        assert_eq!(k.action_for(Key::PageUp, Modifiers::COMMAND), Some(Action::PrevTab));
+        let cmd_alt = Modifiers::COMMAND | Modifiers::ALT;
+        assert_eq!(k.action_for(Key::ArrowLeft, cmd_alt), Some(Action::FocusLeft));
+        assert_eq!(k.action_for(Key::ArrowRight, cmd_alt), Some(Action::FocusRight));
+        assert_eq!(k.action_for(Key::ArrowUp, cmd_alt), Some(Action::FocusUp));
+        assert_eq!(k.action_for(Key::ArrowDown, cmd_alt), Some(Action::FocusDown));
         // Every action has a default binding, and no two share one.
         let chords: Vec<Chord> = Action::ALL.iter().filter_map(|a| k.chord(*a)).collect();
         assert_eq!(chords.len(), Action::ALL.len());

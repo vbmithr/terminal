@@ -231,7 +231,9 @@ impl TerminalApp {
                 "Type anywhere to start a command: <SECURITY> [<FUNCTION>] then Enter (<GO>). Matches across \
                  every asset class appear as you type; Up/Down selects, Tab completes. Shift+Enter opens the \
                  security in a new tab beside the current one instead of replacing it, and Alt+Left and \
-                 Alt+Right step the focused pane back and forward through the symbols it showed.",
+                 Alt+Right step the focused pane back and forward through the symbols it showed. Ctrl+PageDown \
+                 and Ctrl+PageUp move between the tabs of a group, Ctrl+Alt+Arrows between panes by \
+                 direction, and Tab and Shift+Tab cycle through them.",
             );
 
             section(ui, "Securities");
