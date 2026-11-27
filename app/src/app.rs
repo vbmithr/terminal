@@ -17,7 +17,8 @@ mod workspace;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use egui::{Color32, Event, Key, Modifiers, Rect, Ui, UiBuilder, pos2, vec2};
+use crate::input::{self, ActionRoute, ChartKey, Keyboard, Plain, Press};
+use egui::{Color32, Event, Key, Rect, Ui, UiBuilder, pos2, vec2};
 use serde::{Deserialize, Serialize};
 use tr_chart::drawings::Tool;
 use tr_congress::Trade;
@@ -318,6 +319,15 @@ impl PaneKind {
     }
 }
 
+/// Where a symbol typed into the command line opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OpenIn {
+    /// In the focused pane, replacing its symbol (Enter).
+    Replace,
+    /// As a new chart in a tab beside the focused pane (Shift+Enter).
+    NewTab,
+}
+
 pub struct Pane {
     pub id: PaneId,
     pub kind: PaneKind,
@@ -432,14 +442,8 @@ pub struct TerminalApp {
     suggestion: Option<usize>,
     /// A command waiting for the sources to say they know its symbol, and that symbol's key. The
     /// last one typed is the only one that goes ahead.
-    pending_nav: Option<(String, Command)>,
-    /// The symbol being opened (typed with Shift+Enter) goes in a new tab beside the focused
-    /// pane, not in it. Set when the command is run and used when it opens, which may be after
-    /// the sources have been asked about the symbol.
-    open_beside: bool,
-    /// Alt+Left and Alt+Right are moving a pane along its symbols: the change is not recorded
-    /// as one of the pane's own.
-    stepping: bool,
+    /// A command waiting for the sources to vouch for its symbol, with where it is to open.
+    pending_nav: Option<(String, Command, OpenIn)>,
     /// Pointer picks in the command line's dropdown, decided outside the dropdown's own widgets:
     /// a click takes the text field's focus, which is what draws the rows, as it completes.
     dropdown_pick: dropdown::DropdownPick,
@@ -617,8 +621,6 @@ impl TerminalApp {
             search_pending: None,
             suggestion: None,
             pending_nav: None,
-            open_beside: false,
-            stepping: false,
             dropdown_pick: Default::default(),
             verified: HashSet::new(),
             cmd: String::new(),
@@ -729,7 +731,7 @@ impl TerminalApp {
                 }
                 Action::LinkedSymbol(link, s) => self.broadcast(link, &s, None),
                 Action::Command(line) => match command::parse(&line) {
-                    Some(cmd) => self.dispatch(cmd),
+                    Some(cmd) => self.dispatch(cmd, OpenIn::Replace),
                     None => tracing::warn!("internal command did not parse: {line}"),
                 },
                 Action::Track(q, on) => {
@@ -746,13 +748,12 @@ impl TerminalApp {
     }
 
     fn execute(&mut self, input: &str) {
-        self.run(input, false);
+        self.run(input, OpenIn::Replace);
     }
 
-    /// Run a command line; a symbol in it opens in a new tab beside the focused pane when `beside`
-    /// (Shift+Enter), and replaces the focused pane's symbol otherwise (Enter).
-    fn run(&mut self, input: &str, beside: bool) {
-        self.open_beside = beside;
+    /// Run a command line; a symbol in it opens where `open_in` says (Enter replaces the focused
+    /// pane's symbol, Shift+Enter opens a new tab beside it).
+    fn run(&mut self, input: &str, open_in: OpenIn) {
         // A bare word the front lists as a symbol (`BTCUSDT`) is that listing when it is the only
         // one, and a question when the same symbol is listed on several venues or kinds: nothing
         // is opened by guessing a venue.
@@ -762,7 +763,7 @@ impl TerminalApp {
                 [] => {}
                 [key] => {
                     self.cmd_history.push(input.trim().to_string());
-                    self.dispatch(Command::Symbol(key.clone()));
+                    self.dispatch(Command::Symbol(key.clone()), open_in);
                     return;
                 }
                 several => {
@@ -772,28 +773,25 @@ impl TerminalApp {
             }
         }
         let Some(cmd) = command::parse(input) else {
-            self.open_beside = false;
             self.status = format!("Unknown command: {input}  (HELP lists functions)");
             return;
         };
         self.cmd_history.push(input.trim().to_string());
-        self.dispatch(cmd);
+        self.dispatch(cmd, open_in);
     }
 
-    fn dispatch(&mut self, cmd: Command) {
+    fn dispatch(&mut self, cmd: Command, open_in: OpenIn) {
         // A symbol the app cannot vouch for opens nothing until the sources say they know it: a
         // mistyped ticker must not take over a pane (or open one) to show an error.
         if let Some(key) = command::needs_check(&cmd, &self.verified).filter(|key| !self.worker.has_chart_history(key))
         {
             self.status = format!("Checking {key}…");
             self.worker.send(Request::CheckSymbol { symbol: key.clone() });
-            self.pending_nav = Some((key, cmd));
+            self.pending_nav = Some((key, cmd, open_in));
             return;
         }
-        // Shift+Enter applies to the symbol it was typed with, and to nothing after it.
-        let beside = std::mem::take(&mut self.open_beside);
         match cmd {
-            Command::Symbol(s) if beside => self.open_security_in_new_tab(&s),
+            Command::Symbol(s) if open_in == OpenIn::NewTab => self.open_security_in_new_tab(&s),
             Command::Symbol(s) => self.open_security(&s),
             Command::SymbolFunction(s, Function::Congress) => {
                 self.open_panel(PaneKind::Ticker { symbol: s.clone(), trades: Vec::new(), loading: true });
@@ -1094,16 +1092,13 @@ impl TerminalApp {
                 Response::SearchHits { query, hits } => self.net_hits = (query, hits),
                 Response::SymbolChecked { symbol, error } => {
                     // Only the last symbol typed goes ahead; an older answer is dropped.
-                    if let Some((_, cmd)) = self.pending_nav.take_if(|(key, _)| *key == symbol) {
+                    if let Some((_, cmd, open_in)) = self.pending_nav.take_if(|(key, ..)| *key == symbol) {
                         match error {
                             None => {
                                 self.verified.insert(symbol);
-                                self.dispatch(cmd);
+                                self.dispatch(cmd, open_in);
                             }
-                            Some(error) => {
-                                self.open_beside = false;
-                                self.status = format!("No data for {symbol}: {error}");
-                            }
+                            Some(error) => self.status = format!("No data for {symbol}: {error}"),
                         }
                     }
                 }
@@ -1165,150 +1160,144 @@ impl TerminalApp {
 
     /// Global and chart hotkeys. Runs before the command line so it can claim keys; when
     /// the command line holds text, keys belong to it.
-    fn hotkeys(&mut self, ctx: &egui::Context) {
-        let presses: Vec<(Key, Modifiers)> = ctx.input(|i| {
+    /// Who has the keyboard this frame, from what the window says has the focus.
+    fn keyboard(&self, ctx: &egui::Context) -> Keyboard {
+        if self.rebinding.is_some() {
+            return Keyboard::Capturing;
+        }
+        if self.palette.open {
+            return Keyboard::Palette;
+        }
+        match ctx.memory(|m| m.focused()) {
+            None => Keyboard::Panes,
+            Some(id) if id == egui::Id::new("command-line") => Keyboard::CommandLine,
+            Some(_) => Keyboard::Field,
+        }
+    }
+
+    fn input_context(&self, keyboard: Keyboard) -> input::Context {
+        input::Context { keyboard, cmd_has_text: !self.cmd.is_empty(), chart_focused: self.focused_is_chart() }
+    }
+
+    /// The key presses of this frame, in order. The modifier keys themselves are no presses.
+    fn key_presses(ctx: &egui::Context) -> Vec<Press> {
+        ctx.input(|i| {
             i.events
                 .iter()
                 .filter_map(|e| match e {
                     Event::Key { key, pressed: true, repeat: false, modifiers, .. } if !prefs::is_modifier(*key) => {
-                        Some((*key, *modifiers))
+                        Some(Press { key: *key, mods: *modifiers })
                     }
                     _ => None,
                 })
                 .collect()
-        });
-        // Settings is capturing a new binding: the next key press is it.
-        if let Some(action) = self.rebinding {
-            if let Some(&(key, m)) = presses.first() {
-                ctx.input_mut(|i| i.consume_key(m, key));
-                self.rebinding = None;
-                if key != Key::Escape {
-                    let chord = prefs::Chord::from_event(key, m);
-                    let displaced = self.prefs.hotkeys.bind(action, chord);
-                    self.status = match displaced {
-                        Some(d) => {
-                            format!("{} bound to {} (removed from {})", action.label(), chord.display(), d.label())
-                        }
-                        None => format!("{} bound to {}", action.label(), chord.display()),
-                    };
-                    self.save_prefs();
-                }
-            }
+        })
+    }
+
+    /// One frame of keys. What each press does is decided by [`input`], which touches no window;
+    /// this builds what it needs to know, and carries out what it says.
+    fn hotkeys(&mut self, ctx: &egui::Context) {
+        let presses = Self::key_presses(ctx);
+        let keyboard = self.keyboard(ctx);
+        if keyboard == Keyboard::Capturing {
+            self.capture_binding(ctx, presses.first().copied());
             return;
         }
-        // ⌘K (Ctrl+K) opens and closes the palette from anywhere, even from a text field.
-        if let Some(&(key, m)) =
-            presses.iter().find(|(k, m)| self.prefs.hotkeys.action_for(*k, *m) == Some(prefs::Action::CommandPalette))
-        {
-            ctx.input_mut(|i| i.consume_key(m, key));
-            self.palette.toggle();
-            return;
-        }
-        // While it is open, the palette owns the keyboard.
-        if self.palette.open {
-            return;
-        }
-        let cmd_id = egui::Id::new("command-line");
-        let focused = ctx.memory(|m| m.focused());
-        let cmd_focused = focused == Some(cmd_id);
-        let other_text_focused = focused.is_some() && !cmd_focused;
-        if other_text_focused {
-            return;
-        }
-        // Chorded bindings (⌘, Ctrl, Alt) work even while the command line has text.
         let mut swallow_text = false;
-        for &(key, m) in &presses {
+        for &p in &presses {
             // `RUST_LOG=terminal=trace` shows every chord that reaches the app and what it hit, to
             // tell a key the window system never delivered from one the app did not act on.
-            tracing::trace!(?key, ?m, action = ?self.prefs.hotkeys.action_for(key, m), "key press");
-            let Some(action) = self.prefs.hotkeys.action_for(key, m) else { continue };
-            let chorded = m.command || m.ctrl || m.alt;
-            // While the command line is being typed into, a plain key is the text's (Tab completes,
-            // the letters spell). Text left in a line nobody is typing into does not hold back a key
-            // that types nothing, such as Tab or an F-key: that was a dead end with no sign of why.
-            if !chorded && !self.cmd.is_empty() && (cmd_focused || Self::types_text(key)) {
-                continue;
+            tracing::trace!(key = ?p.key, m = ?p.mods, action = ?self.prefs.hotkeys.action_for(p.key, p.mods), "key press");
+            let route =
+                input::route_action(p, &self.input_context(keyboard), &self.prefs.hotkeys, |a| self.hotkey_applies(a));
+            match route {
+                ActionRoute::None => {}
+                ActionRoute::TogglePalette => {
+                    ctx.input_mut(|i| i.consume_key(p.mods, p.key));
+                    self.palette.toggle();
+                    return;
+                }
+                ActionRoute::Run { action, types_text } => {
+                    ctx.input_mut(|i| i.consume_key(p.mods, p.key));
+                    swallow_text |= types_text;
+                    self.run_hotkey(action);
+                }
             }
-            // ⇧B / ⇧S type letters: never while the command line is being typed into.
-            let letter = !chorded && Self::types_text(key);
-            if letter && cmd_focused {
-                continue;
-            }
-            if !self.hotkey_applies(action) {
-                continue;
-            }
-            ctx.input_mut(|i| i.consume_key(m, key));
-            swallow_text |= letter;
-            self.run_hotkey(action);
         }
-        if !cmd_focused && !swallow_text {
-            // Type-anywhere: capture keystrokes until the command line has focus.
-            // Judge modifiers per key event: the Alt release can arrive in the same frame
-            // as Alt+T, so the frame-level modifier state is unreliable.
-            let typed: String = ctx.input(|i| {
-                let mut chord = false;
-                let mut out = String::new();
-                for e in &i.events {
-                    match e {
-                        Event::Key { pressed: true, modifiers, .. } => {
-                            chord = modifiers.alt || modifiers.ctrl || modifiers.command
+        if matches!(keyboard, Keyboard::Palette | Keyboard::Field) {
+            return;
+        }
+        if keyboard != Keyboard::CommandLine && !swallow_text {
+            self.type_anywhere(ctx);
+        }
+        for &p in &presses {
+            match input::route_plain(p, &self.input_context(keyboard)) {
+                Plain::None => {}
+                Plain::ClearCommandLine => {
+                    ctx.input_mut(|i| i.consume_key(p.mods, p.key));
+                    self.cmd.clear();
+                    self.suggestion = None;
+                }
+                Plain::Chart(key) => {
+                    ctx.input_mut(|i| i.consume_key(p.mods, p.key));
+                    self.with_chart(|c, _| match key {
+                        ChartKey::Cancel => {
+                            c.cancel();
                         }
-                        Event::Text(t) if !chord => out.push_str(t),
-                        _ => {}
-                    }
-                }
-                out
-            });
-            if !typed.is_empty() {
-                let starts = !self.cmd.is_empty()
-                    || typed.chars().next().is_some_and(|c| c.is_ascii_alphanumeric() || c == '^' || c == '?');
-                if starts {
-                    self.cmd.push_str(&typed.to_ascii_uppercase());
-                    self.focus_cmd = true;
+                        ChartKey::DeleteSelected => {
+                            c.delete_selected();
+                        }
+                        ChartKey::Pan(bars) => c.pan_bars(bars),
+                        ChartKey::Zoom(factor) => c.zoom(factor),
+                    });
                 }
             }
-        }
-        // Escape clears text left in a command line that is not focused, as it does in a focused one.
-        if !cmd_focused && !self.cmd.is_empty() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
-            self.cmd.clear();
-            self.suggestion = None;
-            return;
-        }
-        if !self.cmd.is_empty() || !self.focused_is_chart() {
-            return;
-        }
-        let pressed = |m: Modifiers, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
-        if pressed(Modifiers::NONE, Key::Escape) {
-            self.with_chart(|c, _| {
-                c.cancel();
-            });
-        }
-        if pressed(Modifiers::NONE, Key::Delete) || pressed(Modifiers::NONE, Key::Backspace) {
-            self.with_chart(|c, _| {
-                c.delete_selected();
-            });
-        }
-        if pressed(Modifiers::NONE, Key::ArrowLeft) {
-            self.with_chart(|c, _| c.pan_bars(-5.0));
-        }
-        if pressed(Modifiers::NONE, Key::ArrowRight) {
-            self.with_chart(|c, _| c.pan_bars(5.0));
-        }
-        if pressed(Modifiers::COMMAND, Key::ArrowUp)
-            || pressed(Modifiers::NONE, Key::Plus)
-            || pressed(Modifiers::NONE, Key::Equals)
-        {
-            self.with_chart(|c, _| c.zoom(1.25));
-        }
-        if pressed(Modifiers::COMMAND, Key::ArrowDown) || pressed(Modifiers::NONE, Key::Minus) {
-            self.with_chart(|c, _| c.zoom(0.8));
         }
     }
 
-    /// Keys that also produce text (a bare or shifted letter, digit or symbol).
-    fn types_text(key: Key) -> bool {
-        let n = key.name();
-        n.len() == 1 || matches!(key, Key::Space | Key::Minus | Key::Plus | Key::Equals | Key::Period | Key::Comma)
+    /// Settings is capturing a new binding: the next key press is it, and Escape cancels.
+    fn capture_binding(&mut self, ctx: &egui::Context, press: Option<Press>) {
+        let (Some(action), Some(Press { key, mods })) = (self.rebinding, press) else { return };
+        ctx.input_mut(|i| i.consume_key(mods, key));
+        self.rebinding = None;
+        if key != Key::Escape {
+            let chord = prefs::Chord::from_event(key, mods);
+            let displaced = self.prefs.hotkeys.bind(action, chord);
+            self.status = match displaced {
+                Some(d) => format!("{} bound to {} (removed from {})", action.label(), chord.display(), d.label()),
+                None => format!("{} bound to {}", action.label(), chord.display()),
+            };
+            self.save_prefs();
+        }
+    }
+
+    /// Type-anywhere: text typed while the command line has no focus goes into it, and gives it the
+    /// focus. Modifiers are judged per key event: the Alt release can arrive in the same frame as
+    /// Alt+T, so the frame-level modifier state is unreliable.
+    fn type_anywhere(&mut self, ctx: &egui::Context) {
+        let typed: String = ctx.input(|i| {
+            let mut chord = false;
+            let mut out = String::new();
+            for e in &i.events {
+                match e {
+                    Event::Key { pressed: true, modifiers, .. } => {
+                        chord = modifiers.alt || modifiers.ctrl || modifiers.command
+                    }
+                    Event::Text(t) if !chord => out.push_str(t),
+                    _ => {}
+                }
+            }
+            out
+        });
+        if typed.is_empty() {
+            return;
+        }
+        let starts = !self.cmd.is_empty()
+            || typed.chars().next().is_some_and(|c| c.is_ascii_alphanumeric() || c == '^' || c == '?');
+        if starts {
+            self.cmd.push_str(&typed.to_ascii_uppercase());
+            self.focus_cmd = true;
+        }
     }
 
     fn hotkey_applies(&self, a: prefs::Action) -> bool {
@@ -1650,6 +1639,8 @@ impl eframe::App for TerminalApp {
 
 #[cfg(test)]
 mod tests {
+    use egui::Modifiers;
+
     use super::*;
 
     /// The real app over the sample provider and a throwaway data folder (tests never touch the
@@ -1960,40 +1951,40 @@ mod tests {
         assert!(app.status.contains("has a symbol history"), "{}", app.status);
     }
 
-    /// Shift+Enter applies to the symbol it was typed with: a catalog symbol opens at once in a new
-    /// tab, and one the sources must vouch for first keeps the request until they have, then
-    /// opens in a new tab too; and it applies to nothing after that.
+    /// Shift+Enter says where the symbol it was typed with opens, and the sources' check of that
+    /// symbol keeps the answer with it: a catalog symbol opens at once in a new tab, one the
+    /// sources must vouch for first waits with its request and then opens in a tab too. Nothing is
+    /// left over for the next command, because nothing is stored besides the symbol's own entry.
     #[test]
-    fn shift_enter_carries_through_the_check_and_applies_once() {
+    fn shift_enter_carries_through_the_check() {
         let mut app = test_app();
         let old = app.focus;
         let panes = app.panes.len();
-        app.run("MSFT", true);
+        app.run("MSFT", OpenIn::NewTab);
         assert_eq!(app.panes.len(), panes + 1, "a catalog symbol opens beside at once");
-        assert!(!app.open_beside, "the request is used up");
 
-        // A symbol the app cannot vouch for waits for the sources, and still opens beside.
+        // A symbol the app cannot vouch for waits for the sources, with its request.
         app.focus = old;
-        app.run("XXXXX", true);
+        app.run("XXXXX", OpenIn::NewTab);
         assert_eq!(app.panes.len(), panes + 1, "nothing opens before the sources answer");
-        assert!(app.open_beside, "the request waits with the symbol");
-        let (key, cmd) = app.pending_nav.take().expect("the symbol is being checked");
+        let (key, cmd, open_in) = app.pending_nav.take().expect("the symbol is being checked");
+        assert_eq!(open_in, OpenIn::NewTab, "the request waits with the symbol");
         app.verified.insert(key.clone());
-        app.dispatch(cmd);
+        app.dispatch(cmd, open_in);
         assert_eq!(app.panes.len(), panes + 2, "now it opens, in a tab");
         assert_eq!(symbol_of(&app, app.focus).as_deref(), Some(key.as_str()));
-        assert!(!app.open_beside);
 
-        // The next Enter replaces, as ever.
+        // The next Enter replaces, as ever; a later wait carries its own request.
         app.focus = old;
-        app.run("NVDA", false);
+        app.run("NVDA", OpenIn::Replace);
         assert_eq!(app.panes.len(), panes + 2);
         assert_eq!(symbol_of(&app, old).as_deref(), Some("NVDA US Equity"));
+        app.run("YYYYY", OpenIn::Replace);
+        assert_eq!(app.pending_nav.take().map(|(.., open_in)| open_in), Some(OpenIn::Replace));
 
-        // A command that is not a symbol does not keep the request for the next one.
-        app.run("AAPL", true);
-        app.run("5", false);
-        assert!(!app.open_beside);
+        // A function typed with Shift+Enter opens no tab: only a symbol has somewhere to open.
+        app.run("5", OpenIn::NewTab);
+        assert_eq!(app.panes.len(), panes + 2);
     }
 
     #[test]

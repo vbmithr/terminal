@@ -537,6 +537,12 @@ impl TerminalApp {
 
     /// Point a symbol-driven pane at `symbol`. Returns whether it follows symbols.
     pub(super) fn set_pane_symbol(&mut self, i: usize, symbol: &str) -> bool {
+        self.set_pane_symbol_as(i, symbol, true)
+    }
+
+    /// Give a pane a symbol. `record` says the pane left its old one on its own, so Alt+Left can
+    /// return to it; Alt+Left and Alt+Right themselves move along the record without adding to it.
+    pub(super) fn set_pane_symbol_as(&mut self, i: usize, symbol: &str, record: bool) -> bool {
         let id = self.panes[i].id;
         let key = tr_data::security(symbol).key();
         let before = self.panes[i].kind.symbol().map(str::to_string);
@@ -574,7 +580,7 @@ impl TerminalApp {
         // The pane left its old symbol on its own (not by Alt+Left or Alt+Right): it can go back.
         if let Some(before) = before
             && before != key
-            && !self.stepping
+            && record
         {
             self.panes[i].history.left(&before);
         }
@@ -594,9 +600,7 @@ impl TerminalApp {
             self.status = format!("{current}: no {} symbol in this pane", if back { "earlier" } else { "later" });
             return;
         };
-        self.stepping = true;
-        self.set_pane_symbol(i, &target);
-        self.stepping = false;
+        self.set_pane_symbol_as(i, &target, false);
         match self.panes[i].link {
             Some(l) => self.broadcast(l, &target, Some(self.focus)),
             None => self.status = target,

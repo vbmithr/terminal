@@ -10,7 +10,7 @@ use egui::{
 use tr_data::SearchHit;
 use web_time::Instant;
 
-use super::{PaneKind, TerminalApp};
+use super::{OpenIn, PaneKind, TerminalApp};
 use crate::anim;
 use crate::command::{self, Function};
 use crate::congress_view::Action;
@@ -383,10 +383,10 @@ impl TerminalApp {
             }
             let input = std::mem::take(&mut self.cmd);
             // Shift+Enter opens a symbol in a new tab beside the focused pane instead of in it.
-            let beside = enter && shift;
+            let open_in = if enter && shift { OpenIn::NewTab } else { OpenIn::Replace };
             match self.suggestion.take().and_then(|i| suggestions.get(i)) {
-                Some(pick) => self.run(&pick.key, beside),
-                None if !input.trim().is_empty() => self.run(&input, beside),
+                Some(pick) => self.run(&pick.key, open_in),
+                None if !input.trim().is_empty() => self.run(&input, open_in),
                 None => {}
             }
             self.cmd_hist_pos = None;

@@ -9,6 +9,7 @@ mod cli;
 mod command;
 mod congress_view;
 mod dock;
+mod input;
 mod layout;
 mod layouts;
 mod markets_view;
