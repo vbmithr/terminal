@@ -121,15 +121,21 @@ the bars service over IPC. The alternatives were rejected: IH linking a Rayforce
 Aeron `ProductUpdate` stream posting into a mirrored table (one more process, and a table that can
 drift from IH's). The pull needs no stream to join and no initial fill.
 
-- **IH.** A server half for the Rayforce wire: handshake, framing, one request in, one reply out.
-  `ocaml/lib/rayforce-ipc` has the value codec (`Column`, `Sym`, `Value`) and a client
-  connection, blocking and async, but no listener, so the listener is the new code. Read-only,
-  bound to the private network, with a bound on the request size; tested against a real Rayforce
-  client, as `test_tp_ingest.ml` tests the bridge. One call, `ih_listings`, answers a table of the
-  qualified fields (`venue symbol kind underlying margin expiry listing delisting status`),
-  mapped from `Product.t` in one place there: a `Derivative` with a `Future` kind and no expiry is
-  `'perp`; one with an expiry is `'future`; a `Spot` is `'spot`; margin is the quote asset for a
-  linear kind and the base for an inverse one. The front never decides any of this.
+- **IH (done 2026-11-27, dm `01b07c416`).** `ocaml/src/instrhandler/lib_rayforce` serves the
+  product cache over the Async server that `ocaml/lib/rayforce-ipc` already had (it needed no
+  new listener), started by `instrhandler_service --rayforce-port N [--rayforce-bind ADDR]`,
+  read-only, answering from the cache without the actor queue, with no credentials: bind it to a
+  private address. One call, `(.ipc.send h (list 'ih_listings 'BFU 'BFC))`, answers a table
+  ordered by venue and symbol: `venue symbol kind base quote margin status expiry listing
+  delisting observed`, nulls as nulls, no argument meaning every venue. The mapping is in one
+  place there: `kind` is IH's own `Product.kind_string` (`spot`, `perp`, `future`, `option`,
+  `index`, else `unknown`), so a future with no expiry is a perpetual and one with an expiry a
+  dated future; a settled perpetual's delivery date is its `delisting`, not an expiry; `margin`
+  is the quote asset of a linear contract and the base of an inverse one; `base` and `quote`
+  come from the spot record or the adapter's tags. Tested on the mapping, over the wire, and
+  against a real `rayforce` process calling it. **Not yet run against the service itself or
+  its real data.** What IH has is base and quote, not the category of the underlying (crypto,
+  commodity, equity); the listing carries `base`, and a category is a separate field to source.
 - **The front.** `front_catalog` joins the bars catalog with the `ih_listings` answer and caches
   it, refreshing when a lookup misses (as the generated-alias index does today). An IH that is
   down costs a stale cache, not history serving. A listing IH has no record of is listed with
@@ -137,9 +143,18 @@ drift from IH's). The pull needs no stream to join and no initial fill.
 - **Removed from the front** once this works: `front_kind_of`, the venue table, the generated
   aliases and their index. The alias is built by the client from the fields.
 
-Checks before building, against IH's real records for the 30 loaded symbols on the dev host:
-the BFC perpetual's `expiry`; the `underlying` the Binance adapter does not set; and the extent
-of the pre-2026 gap.
+Checks against IH's real records for the 30 loaded symbols, on the dev host, before the front
+relies on them. Two are known from the adapter's code and not yet seen in data:
+
+- **TradFi perpetuals read as dated futures.** Binance has a `TRADIFI_PERPETUAL` contract type
+  (`Sym.ContractType.TradPerp`); `instr_binance.ml` makes only `Perpetual` a perpetual, so a
+  `TradPerp` takes the dated branch and carries the venue's delivery date as its `expiry`, and
+  `ih_listings` would call it a `future`. These are probably the 10 non-crypto BFU perpetuals
+  (metals, oil, stocks, ETF-like). If so, the fix is in the adapter, not in the front or in a
+  rule on the expiry's value.
+- **BFC perpetuals**, which the adapter always gives an `expiry` from the delivery date, have
+  the same problem.
+- The extent of the pre-2026 gap, and whether `base` and `quote` are set for every venue.
 
 ### Key grammar (proposed)
 
@@ -247,10 +262,6 @@ vendor can plug in later.
 3. **Where the live stack runs.** Phases 3 to 5 need it, and the transient units on the laptop
    will not do.
 4. **The fate of the `MarketData` trait**: kept as a thin client of the front, or replaced.
-5. **The IPC server half**: a listener added to `ocaml/lib/rayforce-ipc`, or a minimal one inside
-   IH. The library is a public-facing codec, so keeping the server beside it is the cleaner
-   place; this is not decided.
-
 ## Constraints learned on the way
 
 - A request for the newest bars reads a window grown back from the newest bar, not the symbol's
