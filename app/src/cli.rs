@@ -133,13 +133,16 @@ async fn front_view() -> FrontView {
             address,
             rows: rows
                 .into_iter()
-                .map(|l| Row {
-                    id: l.id,
-                    venue: l.venue,
-                    symbol: l.symbol,
-                    alias: l.alias,
-                    first_bar: l.first_bar,
-                    last_bar: l.last_bar,
+                .map(|l| {
+                    let alias = l.alias().unwrap_or_default();
+                    Row {
+                        id: l.id,
+                        venue: l.venue,
+                        symbol: l.symbol,
+                        alias,
+                        first_bar: l.first_bar,
+                        last_bar: l.last_bar,
+                    }
                 })
                 .collect(),
         },

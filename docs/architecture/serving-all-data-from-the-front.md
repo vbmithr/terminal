@@ -200,16 +200,16 @@ Each phase is shippable and names what it lets us delete.
    its venue lists, not from hand-written configuration; `terminal cli resolve` agrees. No new
    data. Removes the crypto entries of the Rust catalog and the Binance symbol search. Exit:
    every listing the front lists opens from the command line and the dropdown.
-   *Front half done (2026-11-26):* a listing is named by a `{venue symbol}` dict, never a
-   string taken apart; every listing has one alias (`TICKER VENUE LABEL`, configured or
-   generated); `front_listings` returns the aliases; `terminal cli history` reaches a listing
-   by alias or by dict. *Left, in Terminal:* the command line and `Security` do not accept a
-   key such as `BTCUSDT BFU Perp` yet, so no pane can hold one, and the dropdown does not list
-   the front's listings.
-   *Revised (2026-11-27):* the generated aliases are a stopgap. The listing the front serves is
-   qualified (`kind`, `underlying`, `margin`, `expiry`), read from IH through an IPC endpoint
-   (see above), and Terminal derives the alias from the fields. Order: the IH endpoint and its
-   server half, the front's join, then Terminal's key and dropdown.
+   *Front half done (2026-11-27):* a listing is named by a `{venue symbol}` dict, never a
+   string taken apart; `front_listings` and the history reply carry it qualified (`kind`,
+   `base`, `quote`, `margin`, `status`, `live`, `expiry`, `listing`, `delisting`), read from IH
+   through its Rayforce endpoint (dm `01b07c416`, `a76fa002e`, `06a9179bb`; the front, `0ec6c0723`).
+   The front has no aliases and infers nothing from a symbol. Terminal's client builds the key
+   `TICKER VENUE LABEL` from a listing's fields, finds the listing a key names among the
+   front's, and sends the dict; `terminal cli listings`, `history` and `describe` work through
+   the whole stack (bars, IH, front). *Left, in Terminal:* the command line and `Security` do
+   not accept a key such as `BTCUSDT BFU Perp` yet (`terminal cli resolve` calls it "not a
+   command"), so no pane can hold one, and the dropdown does not list the front's listings.
 2. **Current bars.** A scheduled append job, spot (BIN) and more symbols, and the gap after
    2026-10-10 closed (it needs the definition-boundary decision: a boundary at
    2026-10-11T17:59:37.8Z falls inside a 1-minute candle and the reconstruction refuses it).

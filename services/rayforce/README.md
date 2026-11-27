@@ -7,14 +7,21 @@ that owns the data (today the bars service; quotes, book and congress follow the
 
 Terminal holds no venue, symbol or series. A listing is named to the front by a dict,
 `{venue: 'BFU symbol: 'BTCUSDT}`: nothing is read out of a string, and spot and perpetual stay
-distinct because their venues are. A chart's market key reaches the front as an alias, a name
-the front gives a listing, which it looks up and never parses. Which listings exist, what they
-are called and what they cover come from the front's `front_listings`.
+distinct because their venues are. Which listings exist, what they are and what they cover come
+from the front's `front_listings`: every listing is qualified there (kind, base, quote, margin,
+status, liveness), from IH, never inferred from its symbol. A chart's market key is how a person
+types a listing, `TICKER VENUE LABEL` (`BTCUSDT BFU Perp`, label `Curncy` for spot, `Perp`, `Fut`
+for a dated future): Terminal builds it from a listing's fields, looks it up among the front's
+listings to find its venue and symbol, and sends those as the dict. The key itself never goes
+to the front. A listing whose kind has no label (an option, an index, one IH does not know) has
+no key.
 
 ```lisp
-(front_listings null 5000)                              ; the listings, with their aliases
-(front_history (dict ['venue 'symbol] (list 'BFU 'BTCUSDT)) 0D01:00:00 null 500)  ; a listing
-(front_history "BTCUSDT BFU Perp" 0D01:00:00 end 500)   ; an alias; scrollback: end is exclusive
+(front_listings null 5000)    ; the listings: id venue symbol kind base quote margin status live
+                              ;   expiry listing delisting first_bar last_bar
+(front_history (dict ['venue 'symbol] (list 'BFU 'BTCUSDT)) 0D01:00:00 null 500)
+                              ; a listing; scrollback: end is exclusive. Its reply names the listing
+                              ; as the same fields, as a dict
 ```
 
 Timeframes map to a timespan (1m to 1D) or to the calendar buckets `'week` and `'month`; the
@@ -51,7 +58,7 @@ engine.
 
 On the host that holds the data, see the "Front process" and "Historical bars service" sections
 of `ocaml/src/rftp/README.md` in dm. In short, `bars.rfl` serves the bars databases and the
-front, configured with where bars listens and the aliases, answers Terminal:
+front, configured with where bars and IH (its `[rayforce]` endpoint) listen, answers Terminal:
 
 ```sh
 RFTP_CONFIG=/etc/deepmarker/rftp.rfl rayforce -p 127.0.0.1:5017 rfl/front.rfl

@@ -12,21 +12,29 @@
     (do
       (if (nil? query) null (raise "unexpected query"))
       (if (!= limit_ 5000) (raise "unexpected limit") null)
-      (table [id venue symbol alias first_bar last_bar]
+      ;; A listing the way the front qualifies it: kind, assets, margin, status, liveness.
+      (table [id venue symbol kind base quote margin status live expiry listing delisting first_bar last_bar]
         (list (list "BFU/BTCUSDT" "BIN/BTCUSDT")
               (as 'SYM (list 'BFU 'BIN))
               (as 'SYM (list 'BTCUSDT 'BTCUSDT))
-              (list "BTCUSDT BFU Perp" "")
+              (as 'SYM (list 'perp 'spot))
+              (as 'SYM (list 'BTC 'BTC))
+              (as 'SYM (list 'USDT 'USDT))
+              (as 'SYM (list 'USDT ""))
+              (as 'SYM (list 'active 'active))
+              (as 'B8 (list true true))
+              (as 'TIMESTAMP (list 0Np 0Np))
+              (as 'TIMESTAMP (list 0Np 0Np))
+              (as 'TIMESTAMP (list 0Np 0Np))
               (as 'TIMESTAMP (list 0 0))
               (as 'TIMESTAMP (list 843048001500000000 843048001500000000)))))))
 (set front_history
   (fn [ref res end_ limit_]
     (do
-      ;; A listing is a {venue symbol} dict or an alias string, as the front takes it; a
-      ;; "VENUE/SYMBOL" string is neither.
-      (if (== (type ref) 'DICT)
-          (if (and (== (at ref 'venue) 'BFU) (== (at ref 'symbol) 'BTCUSDT)) null (raise "unexpected listing"))
-          (if (== ref "BTCUSDT BFU Perp") null (raise "unexpected alias")))
+      ;; A listing is a {venue symbol} dict, as the front takes it; a string is no listing.
+      (if (and (== (type ref) 'DICT) (== (at ref 'venue) 'BFU) (== (at ref 'symbol) 'BTCUSDT))
+          null
+          (raise "unexpected listing"))
       (if (== res 0D01:00:00) null (raise "unexpected resolution"))
       (if (nil? end_) null (raise "unexpected end"))
       (if (!= limit_ 500) (raise "unexpected limit") null)
@@ -41,4 +49,6 @@
             (as 'F64 (list 1.5 2.5))
             (as 'I64 (list 1 1)))))
       (dict [listing resolution coverage_start coverage_end truncated_before bars]
-        (list (dict ['venue 'symbol] (list 'BFU 'BTCUSDT)) res null null null bars)))))
+        (list (dict ['venue 'symbol 'kind 'base 'quote 'margin 'status 'live 'expiry 'listing 'delisting]
+                    (list 'BFU 'BTCUSDT 'perp 'BTC 'USDT 'USDT 'active true 0Np 0Np 0Np))
+              res null null null bars)))))
