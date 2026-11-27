@@ -300,8 +300,24 @@ Each phase is shippable and names what it lets us delete.
    The `Govt` rows of a watchlist and the curve pane therefore need the front. A side effect:
    a front-served crypto key now gets a quote too, from its newest daily bars (stale when the
    bars are: its time is shown).
-   *Left:* the daily Treasury timer (documented, not installed). Next sources, in order: daily FX,
-   indices and commodities, equities.
+   *Yahoo slice done (2026-11-28, dm `0791fcf8a` to `708e5ee08`, Terminal `017b1fb`, `fb95c1d`):* the `YH`
+   universe (`refdata/yh.csv`: 24 indices, 20 continuous futures and commodities, 11 FX pairs, seeded once from
+   Terminal's catalog; USDCNH is out, Yahoo has no daily history for it) and `loaders/yahoo`: 437,164 daily
+   bars from 1927. A listing the reference-data service describes is named by its own key (`SPX Index`,
+   `CL1 Comdty`, `EURUSD Curncy`, `US10Y Govt`: the catalog's keys), so `front_listings` carries `name`, `group`
+   and `key`, and Terminal's charts of them at daily and wider timeframes come from the front. Intraday charts
+   and every quote except a yield's stay with the provider: the bars are end-of-day, and a daily close shown as
+   the price all day would be stale. Two things the first load taught: Yahoo's `range=max` silently answers
+   with a coarser interval (about one bar a quarter for the oldest years, whatever `interval=1d` says), so the
+   loader asks explicit periods and refuses a series that is not daily; and an instrument Yahoo has no history for
+   must fail the run, not vanish.
+   *Running on arjuna (2026-11-28):* the bars service, the reference-data service, the front and the two daily
+   loaders run there as user units (`ocaml/src/rftp/deploy/`), 96 listings served over WireGuard, `check.sh`
+   passing but for IH, which listens on the laptop's loopback and so is unreachable from there: crypto keys
+   have no front key until IH is bound to a private address (or moves). Terminal still points at the laptop's front.
+   *Left:* the dropdown's Yahoo search and Terminal's catalog can go once ETFs and stocks have listings (the next
+   universe, with the adjustments question); a live feed for quotes (phase 3); IH on a private address or on arjuna;
+   linger on arjuna (needs a privileged `loginctl enable-linger`) so its services outlive a login.
 7. **Delete the providers of `tr-data`.** The trait shrinks to a client of the front; sample
    data stays for tests and the explicit demo mode.
 
