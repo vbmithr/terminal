@@ -787,6 +787,11 @@ async fn handle(s: &Arc<Shared>, req: Request) {
             #[cfg(all(feature = "rayforce-history", not(target_arch = "wasm32")))]
             if let Some(history) = &s.rayforce {
                 hits = history.hits(&query, 8).await;
+                // The front answers from its cached listings, at once; the provider's search is a
+                // network round trip. The front's rows go out first, so they are not held back by it.
+                if !hits.is_empty() {
+                    s.send(Response::SearchHits { query: query.clone(), hits: hits.clone() });
+                }
             }
             for hit in s.provider.search(&query).await.unwrap_or_default() {
                 if !hits.iter().any(|h| h.key == hit.key) {
