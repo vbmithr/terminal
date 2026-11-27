@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use anyhow::Context as _;
 use rayforce_ipc::{Conn, ConnectOptions, Sym, Value, temporal};
 use tr_core::{AssetClass, Bar, Timeframe};
-use tr_data::SearchHit;
+use tr_data::{CurvePoint, Quote, SearchHit, YieldCurve, YieldCurves, pick_curves};
 
 /// How long one request may take, connect and handshake included.
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -150,13 +150,16 @@ pub struct Upstream {
 #[derive(Debug, Default)]
 pub struct Served {
     keys: HashMap<String, ListingRef>,
+    /// Each key's kind, as the front qualifies it: what a listing can be asked at depends on it.
+    kinds: HashMap<String, String>,
     rows: Vec<Listing>,
 }
 
 impl Served {
     fn from_rows(rows: Vec<Listing>) -> Self {
         let keys = rows.iter().filter_map(|row| row.alias().map(|alias| (alias, row.reference()))).collect();
-        Self { keys, rows }
+        let kinds = rows.iter().filter_map(|row| row.alias().map(|alias| (alias, row.kind.clone()))).collect();
+        Self { keys, kinds, rows }
     }
 
     /// The keys of the listings whose own symbol is `ticker`, in any case, sorted.
@@ -187,6 +190,45 @@ impl Served {
         rows.sort_by(|a, b| b.0.live.cmp(&a.0.live).then_with(|| a.1.cmp(&b.1)));
         rows.into_iter().take(limit).map(|(row, key)| row.hit(key)).collect()
     }
+}
+
+/// A listing's newest closes: `(Unix seconds, close)`, oldest first. A listing the front does not
+/// hold has none.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Closes {
+    pub listing: ListingRef,
+    pub points: Vec<(i64, f64)>,
+}
+
+/// How many closes make a quote: the last, the one before it, and a sparkline of the last eight.
+const QUOTE_CLOSES: usize = 9;
+/// How many daily closes the yield curve asks for: a year and a month, with margin for holidays.
+const CURVE_CLOSES: usize = 300;
+
+/// The quote of a market key from its newest closes: the last close and the one before it (the
+/// last again when there is only one), the last bar's time and the last eight closes.
+pub fn quote_of(key: &str, closes: &Closes) -> Option<Quote> {
+    let &(ts, last) = closes.points.last()?;
+    let prev_close = closes.points.len().checked_sub(2).map_or(last, |i| closes.points[i].1);
+    let spark = closes.points.iter().rev().take(8).rev().map(|&(_, close)| close).collect();
+    Some(Quote { symbol: key.to_string(), last, prev_close, ts, spark })
+}
+
+/// The Treasury curve now, a month ago and a year ago from each tenor's daily closes: `series` is
+/// the tenors in curve order, each with its ticker and its tenor in years. A day is a curve of the
+/// tenors that have a close on it.
+pub fn curves_of(series: &[(String, f64, Closes)]) -> Option<YieldCurves> {
+    let mut by_day: std::collections::BTreeMap<i64, Vec<CurvePoint>> = std::collections::BTreeMap::new();
+    for (ticker, tenor_years, closes) in series {
+        for &(ts, close) in &closes.points {
+            by_day.entry(ts).or_default().push(CurvePoint {
+                ticker: ticker.clone(),
+                tenor_years: *tenor_years,
+                yield_pct: close,
+            });
+        }
+    }
+    pick_curves(by_day.into_iter().map(|(ts, points)| YieldCurve { ts, points }).collect())
 }
 
 pub struct History {
@@ -245,6 +287,50 @@ impl History {
     /// nothing, so the built-in providers answer until it is.
     pub async fn serves(&self, key: &str) -> bool {
         self.resolve(key).await.is_some()
+    }
+
+    /// Whether the front serves `key` at timeframe `tf`. It stores daily bars for a yield, so an
+    /// intraday chart of one is not its to answer: that is the kind's own property, from the front.
+    pub async fn serves_at(&self, key: &str, tf: Timeframe) -> bool {
+        let Some(served) = self.served().await else { return false };
+        served.keys.contains_key(key) && !(tf.is_intraday() && served.kinds.get(key).is_some_and(|kind| kind == "yield"))
+    }
+
+    /// The newest `limit` closes of each listing at `tf`, in the order asked, in one call.
+    pub async fn closes(&self, refs: Vec<ListingRef>, tf: Timeframe, limit: usize) -> anyhow::Result<Vec<Closes>> {
+        if refs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let (host, port) = (self.host.clone(), self.port);
+        tokio::task::spawn_blocking(move || closes(&host, port, &refs, tf, limit))
+            .await
+            .context("Rayforce closes task")?
+    }
+
+    /// Quotes for the market keys the front serves, one call; a key it does not serve is left out,
+    /// and so is one it holds no bars for.
+    pub async fn quotes(&self, keys: &[String]) -> anyhow::Result<Vec<Quote>> {
+        let Some(served) = self.served().await else { return Ok(Vec::new()) };
+        let asked: Vec<(&String, ListingRef)> =
+            keys.iter().filter_map(|key| served.keys.get(key).map(|listing| (key, listing.clone()))).collect();
+        let closes =
+            self.closes(asked.iter().map(|(_, listing)| listing.clone()).collect(), Timeframe::D1, QUOTE_CLOSES).await?;
+        Ok(asked.iter().zip(&closes).filter_map(|((key, _), closes)| quote_of(key, closes)).collect())
+    }
+
+    /// The Treasury curve from the front: the tenors of the catalog's curve that it lists, their daily
+    /// closes, grouped by day.
+    pub async fn yield_curves(&self) -> anyhow::Result<YieldCurves> {
+        let served = self.served().await.context("the Rayforce front could not be asked what it serves")?;
+        let tenors: Vec<(String, f64, ListingRef)> = tr_core::catalog::treasury_curve()
+            .into_iter()
+            .filter_map(|l| Some((l.ticker.to_string(), l.tenor_years?, served.keys.get(&l.key())?.clone())))
+            .collect();
+        anyhow::ensure!(!tenors.is_empty(), "the Rayforce front lists no Treasury yields");
+        let closes = self.closes(tenors.iter().map(|(_, _, l)| l.clone()).collect(), Timeframe::D1, CURVE_CLOSES).await?;
+        let series: Vec<(String, f64, Closes)> =
+            tenors.into_iter().zip(closes).map(|((ticker, years, _), closes)| (ticker, years, closes)).collect();
+        curves_of(&series).context("the Rayforce front holds no Treasury closes")
     }
 
     /// What the front lists: the cached answer, or a fresh one once the cache is a minute old. A
@@ -418,6 +504,46 @@ fn decode_listings(table: &Value) -> anyhow::Result<Vec<Listing>> {
             last_bar: last[i],
         })
         .collect())
+}
+
+/// One `front_closes` request: the newest `limit` closes of each listing.
+fn closes(host: &str, port: u16, refs: &[ListingRef], tf: Timeframe, limit: usize) -> anyhow::Result<Vec<Closes>> {
+    let request = Value::List(vec![
+        Value::Sym(Sym::intern("front_closes")),
+        Value::List(refs.iter().map(ListingRef::value).collect()),
+        resolution(tf),
+        Value::I64(i64::try_from(limit.clamp(1, 5000)).expect("clamped to 5000")),
+    ]);
+    let response = connect(host, port)?.send_sync_timeout(&request, TIMEOUT).context("Rayforce closes")?;
+    decode_closes(&response, refs)
+}
+
+/// The rows of a `front_closes` table, grouped by listing in the order asked: a listing with no
+/// row has no points, and a row of a listing that was not asked for is an error.
+fn decode_closes(table: &Value, refs: &[ListingRef]) -> anyhow::Result<Vec<Closes>> {
+    let venues = texts(column(table, "venue")?, "venue")?;
+    let symbols = texts(column(table, "symbol")?, "symbol")?;
+    let ts = timestamps(table, "ts")?;
+    let close = floats(table, "close")?;
+    anyhow::ensure!(
+        venues.len() == symbols.len() && venues.len() == ts.len() && venues.len() == close.len(),
+        "Rayforce closes: columns differ in length"
+    );
+    let mut out: Vec<Closes> = refs.iter().map(|listing| Closes { listing: listing.clone(), points: Vec::new() }).collect();
+    for row in 0..ts.len() {
+        anyhow::ensure!(ts[row] != i64::MIN && close[row].is_finite(), "invalid Rayforce close");
+        let at = out
+            .iter()
+            .position(|c| c.listing.venue == venues[row] && c.listing.symbol == symbols[row])
+            .with_context(|| format!("Rayforce closes for {}/{}, which was not asked for", venues[row], symbols[row]))?;
+        let seconds = temporal::to_unix_seconds(ts[row])
+            .map_err(|error| anyhow::anyhow!("invalid Rayforce close timestamp: {error}"))?;
+        out[at].points.push((seconds, close[row]));
+    }
+    for c in &mut out {
+        c.points.sort_unstable_by_key(|point| point.0);
+    }
+    Ok(out)
 }
 
 /// `front_describe`.
@@ -903,6 +1029,94 @@ mod tests {
         assert_eq!(items[0], Value::Sym(Sym::intern("front_listings")));
         assert_eq!(items[1], Value::Null);
         assert_eq!(items[2], Value::I64(5000));
+    }
+
+    fn closes_of(venue: &str, symbol: &str, points: &[(i64, f64)]) -> Closes {
+        Closes { listing: ListingRef { venue: venue.into(), symbol: symbol.into() }, points: points.to_vec() }
+    }
+
+    /// A quote is the last close, the one before it, the last bar's time and the last eight closes.
+    #[test]
+    fn a_quote_is_made_of_the_newest_closes() {
+        let points: Vec<(i64, f64)> = (0..10).map(|i| (1_000 + i * 86_400, 4.0 + i as f64 / 100.0)).collect();
+        let quote = quote_of("US10Y Govt", &closes_of("UST", "US10Y", &points)).expect("a quote");
+        assert_eq!(quote.symbol, "US10Y Govt");
+        assert_eq!((quote.last, quote.prev_close, quote.ts), (4.09, 4.08, 1_000 + 9 * 86_400));
+        assert_eq!(quote.spark, (2..10).map(|i| 4.0 + i as f64 / 100.0).collect::<Vec<_>>(), "the last eight");
+        let one = quote_of("K", &closes_of("UST", "US2Y", &[(5, 4.5)])).expect("a quote");
+        assert_eq!((one.last, one.prev_close), (4.5, 4.5), "one close is its own previous close");
+        assert_eq!(quote_of("K", &closes_of("UST", "US2Y", &[])), None, "no bars, no quote");
+    }
+
+    /// The curve groups the tenors' closes by day, and finds the days a month and a year before.
+    #[test]
+    fn the_curve_is_the_tenors_closes_grouped_by_day() {
+        const DAY: i64 = 86_400;
+        let now = 1_000 * DAY;
+        let (month, year) = (now - 31 * DAY, now - 366 * DAY);
+        let series = vec![
+            ("US2Y".to_string(), 2.0, closes_of("UST", "US2Y", &[(year, 3.0), (month, 3.5), (now, 4.0)])),
+            ("US10Y".to_string(), 10.0, closes_of("UST", "US10Y", &[(year, 3.2), (month, 3.7), (now, 4.2)])),
+            ("US30Y".to_string(), 30.0, closes_of("UST", "US30Y", &[(now, 4.6)])),
+        ];
+        let curves = curves_of(&series).expect("curves");
+        assert_eq!(curves.current.ts, now);
+        assert_eq!(curves.current.points.iter().map(|p| p.ticker.as_str()).collect::<Vec<_>>(), ["US2Y", "US10Y", "US30Y"]);
+        assert_eq!(curves.current.get("US10Y"), Some(4.2));
+        let month_ago = curves.month_ago.expect("a month ago");
+        assert_eq!((month_ago.ts, month_ago.get("US2Y"), month_ago.get("US30Y")), (month, Some(3.5), None));
+        assert_eq!(curves.year_ago.expect("a year ago").ts, year);
+        assert_eq!(curves_of(&[]), None);
+    }
+
+    /// The closes table is grouped by the listings asked for, in that order; a listing with no row has
+    /// no points; a row nobody asked for, a null time and a ragged table are refused.
+    #[test]
+    fn a_closes_table_is_grouped_by_listing() {
+        let at = |s: i64| temporal::from_unix_nanos(s * 1_000_000_000).expect("in range");
+        let table = |venues: &[&str], symbols: &[&str], ts: Vec<i64>, close: Vec<f64>| {
+            Value::table([
+                ("venue", syms(venues)),
+                ("symbol", syms(symbols)),
+                ("ts", Value::Timestamps(ts)),
+                ("close", Value::F64s(close)),
+            ])
+            .expect("table")
+        };
+        let ust = |symbol: &str| ListingRef { venue: "UST".into(), symbol: symbol.into() };
+        let refs = [ust("US10Y"), ust("US2Y"), ust("NONE")];
+        let ok = table(&["UST"; 3], &["US10Y", "US10Y", "US2Y"], vec![at(200), at(100), at(100)], vec![4.2, 4.1, 3.9]);
+        let got = decode_closes(&ok, &refs).expect("decoded");
+        assert_eq!(got.iter().map(|c| c.points.len()).collect::<Vec<_>>(), [2, 1, 0]);
+        assert_eq!(got[0].points, vec![(100, 4.1), (200, 4.2)], "in time order");
+        assert_eq!(got[2].listing, ust("NONE"), "in the order asked, empty when the front sent nothing");
+        let stray = table(&["UST"], &["US99Y"], vec![at(1)], vec![1.0]);
+        assert!(decode_closes(&stray, &refs).unwrap_err().to_string().contains("not asked for"));
+        let null_time = table(&["UST"], &["US10Y"], vec![i64::MIN], vec![1.0]);
+        assert!(decode_closes(&null_time, &refs).is_err());
+        let nan = table(&["UST"], &["US10Y"], vec![at(1)], vec![f64::NAN]);
+        assert!(decode_closes(&nan, &refs).is_err());
+        let empty = table(&[], &[], vec![], vec![]);
+        assert_eq!(decode_closes(&empty, &refs).expect("empty").len(), 3);
+    }
+
+    /// A yield is the front's at every timeframe it stores, daily and wider: not intraday, which is
+    /// another source's. A perpetual is the front's at every timeframe.
+    #[tokio::test]
+    async fn a_yield_is_not_the_fronts_intraday() {
+        let table = Value::table(qualified(&[
+            q("BFU/BTCUSDT", "BFU", "BTCUSDT", "perp", "BTC", "USDT", "USDT", "active", true),
+            q("UST/US10Y", "UST", "US10Y", "yield", "", "", "", "active", true),
+        ]))
+        .expect("listings table");
+        let (port, server) = serve_one(table);
+        let history = History::at(&format!("127.0.0.1:{port}")).expect("address");
+        assert!(history.serves_at("US10Y Govt", Timeframe::D1).await);
+        assert!(history.serves_at("US10Y Govt", Timeframe::W1).await);
+        assert!(!history.serves_at("US10Y Govt", Timeframe::M5).await, "no intraday bars for a yield");
+        assert!(history.serves_at("BTCUSDT BFU Perp", Timeframe::M5).await);
+        assert!(!history.serves_at("US2Y Govt", Timeframe::D1).await, "not listed");
+        server.join().expect("server");
     }
 
     /// A Treasury yield the front lists is the catalog's own key (`US10Y Govt`), so a chart of it is
