@@ -341,7 +341,12 @@ vendor can plug in later.
 2. **Non-crypto strategy.** Server-side ingest (which raises the Yahoo licensing question) or
    keeping those adapters in Terminal indefinitely.
 3. **Where the live stack runs.** Phases 3 to 5 need it, and the transient units on the laptop
-   will not do.
+   will not do. *Decided 2026-11-28 for the bars side:* the always-on ARM machine (`arjuna.local`, Arch Linux
+   ARM) runs the bars service, the front and the loaders with their timers, so a suspended laptop no
+   longer decides whether the data stays fresh; Terminal points `data.rayforce` at its front over WireGuard. The unit
+   files, the runbook and a smoke test (`check.sh`) are in dm's `ocaml/src/rftp/deploy/`. IH, which qualifies
+   the crypto listings, still runs on the laptop (the front keeps its last answer while IH is away); moving it, and
+   the tickerplant and the live stack of phases 3 to 5, is not done.
 4. **The fate of the `MarketData` trait**: kept as a thin client of the front, or replaced.
 ## Constraints learned on the way
 
