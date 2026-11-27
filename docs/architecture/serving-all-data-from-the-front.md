@@ -250,14 +250,16 @@ Each phase is shippable and names what it lets us delete.
    (`rfl/append.rfl`), without a rebuild; a row already held is never appended twice, so a rerun
    adds nothing; tested with exports that overlap, bring a new symbol and use wider integers, and
    against the bars service. A daily systemd timer is documented in the rftp README, not installed.
-   *Left, and blocked on the gateway (fafnir, `10.0.0.6`, over `wg0`) being reachable:* the catch-up
-   itself. The gap is bridged by two windows that leave out the one candle at the instrument-definition
-   change (2026-10-11T17:59:37.8Z falls inside the 17:59 candle, which the API refuses to mix), so
-   that minute stays a gap in the bars, never a made-up bar:
-   `append.sh -r ~/bars-root/BFU/1m -W 2026-10-10:2026-10-11T17:59:00 -W 2026-10-11T18:00:00:<today>`.
-   Then BIN spot and more symbols (a new database per venue and resolution, built with
-   `replay.sh`), enabling the timer, and only then the Rust Binance and Coinbase history adapters,
-   whose keys (`BTCUSD Curncy`) must first map to front listings.
+   *Catch-up done (2026-11-27):* the 30 BFU symbols now run to 2026-11-13 23:59 (53,570,018 rows,
+   served by the front; checked through `front_listings` and `front_history`). Two facts about the
+   source, not the tooling: the Coinlake archive itself ends at 2026-11-13 (a later window is refused
+   with "no data available"; its range metadata says 2026-10-01 and is stale), so the bars are two
+   weeks behind today; and the archive holds nothing between 2026-10-11 00:00 and 17:59 (18 h, a gap
+   in every symbol, left as a gap, nothing synthesized).
+   *Left:* get the archive current (a reconstruction run past 2026-11-13, then `append.sh` daily via
+   the documented timer, not installed), BIN spot and more symbols (a database per venue and
+   resolution, built with `replay.sh`), and only then the Rust Binance and Coinbase history
+   adapters, whose keys (`BTCUSD Curncy`) must first map to front listings.
 3. **Quotes.** A batch `front_quotes` with last, previous close and per-field staleness, first
    from bars and then from `quotes.rfl`. Removes crypto quotes.
 4. **Live.** A push channel from the tickerplant through the front for the open chart's
