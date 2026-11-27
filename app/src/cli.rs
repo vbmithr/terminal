@@ -31,6 +31,25 @@ const USAGE: &str = "usage: terminal cli <command> [args]
 
 The Rayforce commands need a build with `--features rayforce-history` and `data.rayforce` in prefs.toml.";
 
+/// What the bare program says of itself, before the commands of `cli`.
+const PROGRAM: &str = "terminal: a market-data workstation
+
+  terminal                     start the app
+  terminal --help              this text
+  terminal --version           the version
+  terminal cli <command>       the app's own resolution and data paths, without the window (below)
+";
+
+/// The text of the arguments that only ask a question of the program, `--help` and `--version`:
+/// they must not start the window. `None` for anything else.
+fn plain_answer(args: &[String]) -> Option<String> {
+    match args.first().map(String::as_str)? {
+        "--help" | "-h" | "help" => Some(format!("{PROGRAM}\n{USAGE}\n")),
+        "--version" | "-V" => Some(format!("terminal {}\n", env!("CARGO_PKG_VERSION"))),
+        _ => None,
+    }
+}
+
 /// A usage mistake, reported with the usage text and exit status 2.
 #[derive(Debug)]
 struct Usage(String);
@@ -46,6 +65,10 @@ impl std::error::Error for Usage {}
 /// Run the CLI when `args` (the arguments after the program name) start with `cli`; `None` means
 /// the app should start as usual. The result is the process exit status.
 pub fn try_run(args: &[String]) -> Option<i32> {
+    if let Some(text) = plain_answer(args) {
+        print!("{text}");
+        return Some(0);
+    }
     if args.first().map(String::as_str) != Some("cli") {
         return None;
     }
@@ -673,6 +696,25 @@ fn number(x: f64) -> String {
 #[cfg(test)]
 mod tests {
 
+    fn words(args: &[&str]) -> Vec<String> {
+        args.iter().map(|a| a.to_string()).collect()
+    }
+
+    #[test]
+    fn help_and_version_are_answered_without_starting_the_app() {
+        for flag in ["--help", "-h", "help"] {
+            let text = plain_answer(&words(&[flag])).expect("an answer");
+            assert!(text.contains("terminal cli <command>") && text.contains("quotes <key"), "{flag}: {text}");
+            assert!(text.contains("start the app"), "the bare program is described too: {text}");
+        }
+        for flag in ["--version", "-V"] {
+            let text = plain_answer(&words(&[flag])).expect("an answer");
+            assert!(text.starts_with("terminal ") && text.trim_end().len() > "terminal ".len(), "{text}");
+        }
+        assert_eq!(plain_answer(&[]), None, "no argument starts the app");
+        assert_eq!(plain_answer(&words(&["cli", "history"])), None, "cli has its own dispatch");
+    }
+
     fn quote(symbol: &str, last: f64, prev: f64) -> Quote {
         Quote { symbol: symbol.into(), last, prev_close: prev, ts: 1_795_000_000, spark: vec![prev, last] }
     }
@@ -740,8 +782,7 @@ mod tests {
     #[test]
     fn the_cli_is_only_for_its_own_word() {
         assert_eq!(try_run(&args(&[])), None);
-        assert_eq!(try_run(&args(&["--help"])), None);
-        assert_eq!(try_run(&args(&["something"])), None);
+        assert_eq!(try_run(&args(&["something"])), None, "an unknown argument still starts the app");
     }
 
     #[test]
