@@ -270,6 +270,21 @@ Each phase is shippable and names what it lets us delete.
    layout under new venue codes, so Terminal never calls a vendor. Order: the Treasury curve
    (small, official), then daily FX, indices and commodities, then equities; options and news
    last. Congress follows its own design (`congress-service.md`).
+   *Decided 2026-11-27:* personal use of the data is fine for now (so Yahoo's daily bars are
+   acceptable), and loaders run as systemd user timers on the laptop. Loaders are written in
+   Python (standard library only), not in Rust; the writer is the Rayfall one crypto uses.
+   *First slice done (2026-11-27, dm `24dbb1e98`, `37f7cafde`, `c01b5d2b2`):* the bars service
+   reloads its databases with `bars_reload`, with no restart; `ocaml/src/rftp/loaders/` holds the
+   loader contract (`fetch.py --out bars.csv --listings listings.csv`) and `run.sh`, which appends
+   through `append.rfl` and reloads; `ust` loads Treasury.gov's daily par yields 1990 to today (96,717
+   bars, venue `UST`, `US1M` ... `US30Y`, open = high = low = close = the yield). What a symbol is
+   comes from a `listings.csv` the loader writes beside its data, served as `bars_listings`, so the
+   front says `kind yield`, live, without reading the symbol; IH's answer wins for any venue it
+   covers. Terminal: a `yield` listing is the catalog's own `US10Y Govt` key, so `terminal cli
+   history "US10Y Govt"` reports the front as its source.
+   *Left of the Treasury slice:* the daily timer (documented, not installed), the curve
+   (`front_curve`: the latest close of each tenor, then Terminal's yield-curve pane), and only then
+   deleting `treasury.rs`. Next sources in order: daily FX, indices and commodities, equities.
 7. **Delete the providers of `tr-data`.** The trait shrinks to a client of the front; sample
    data stays for tests and the explicit demo mode.
 

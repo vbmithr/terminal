@@ -84,9 +84,13 @@ impl Listing {
     }
 
     /// How a person types the listing, and what a chart's market key is: `TICKER VENUE LABEL`
-    /// with the label of its kind (`Curncy` for spot, `Perp`, `Fut`). A kind without a label (an
-    /// option, an index, one the front does not know) has no key.
+    /// with the label of its kind (`Curncy` for spot, `Perp`, `Fut`). A yield is the catalog's own
+    /// Treasury key, `US10Y Govt`, with no venue: a rate has one source here. A kind without a
+    /// label (an option, an index, one the front does not know) has no key.
     pub fn alias(&self) -> Option<String> {
+        if self.kind == "yield" {
+            return Some(format!("{} Govt", self.symbol.to_ascii_uppercase()));
+        }
         let label = match self.kind.as_str() {
             "spot" => "Curncy",
             "perp" => "Perp",
@@ -105,6 +109,7 @@ impl Listing {
             "spot" => "spot",
             "perp" => "perpetual",
             "future" => "future",
+            "yield" => "yield",
             other => other,
         };
         let pair = if self.base.is_empty() { self.symbol.clone() } else { format!("{}/{}", self.base, self.quote) };
@@ -118,6 +123,7 @@ impl Listing {
         let class = match self.kind.as_str() {
             "perp" => AssetClass::Swap,
             "future" => AssetClass::Future,
+            "yield" => AssetClass::Govt,
             _ => AssetClass::Crypto,
         };
         SearchHit { key, name, class, exchange: Some(self.venue.clone()) }
@@ -897,6 +903,32 @@ mod tests {
         assert_eq!(items[0], Value::Sym(Sym::intern("front_listings")));
         assert_eq!(items[1], Value::Null);
         assert_eq!(items[2], Value::I64(5000));
+    }
+
+    /// A Treasury yield the front lists is the catalog's own key (`US10Y Govt`), so a chart of it is
+    /// served by the front, and the dropdown describes it as a Govt row.
+    #[test]
+    fn a_yield_is_the_catalogs_govt_key() {
+        let row = Listing {
+            id: "UST/US10Y".into(),
+            venue: "UST".into(),
+            symbol: "US10Y".into(),
+            kind: "yield".into(),
+            base: String::new(),
+            quote: String::new(),
+            margin: String::new(),
+            status: "active".into(),
+            live: true,
+            first_bar: Some(631_238_400),
+            last_bar: Some(1_795_000_000),
+        };
+        assert_eq!(row.alias().as_deref(), Some("US10Y Govt"));
+        let served = Served::from_rows(vec![row.clone()]);
+        assert_eq!(served.keys.get("US10Y Govt"), Some(&row.reference()), "the key finds the {{UST US10Y}} dict");
+        let hits = served.hits("us10", 8);
+        assert_eq!(hits.len(), 1);
+        assert_eq!((hits[0].key.as_str(), hits[0].name.as_str()), ("US10Y Govt", "US10Y yield"));
+        assert_eq!((hits[0].class, hits[0].exchange.as_deref()), (AssetClass::Govt, Some("UST")));
     }
 
     /// A bare symbol is the listings that carry it: one opens, several are asked about, and a
