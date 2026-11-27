@@ -372,8 +372,12 @@ impl TerminalApp {
         ids
     }
 
+    /// Tab and Shift+Tab: the next or previous pane, round the ends. Every pane is visited, the hidden
+    /// tabs of a group too: group by group in layout order, a group's tabs in the order it lists
+    /// them, then the pane windows. Landing on a hidden tab makes it the one showing.
     pub(super) fn cycle_focus(&mut self, dir: i32) {
-        let order = self.focus_order();
+        let mut order = self.dock.panes();
+        order.extend(self.panes.iter().filter(|p| p.window.is_some()).map(|p| p.id));
         if order.is_empty() {
             return;
         }
@@ -381,6 +385,7 @@ impl TerminalApp {
         let n = order.len() as i32;
         let from = self.focus;
         self.focus = order[(at + dir).rem_euclid(n) as usize];
+        self.dock.activate(self.focus);
         tracing::trace!(?order, from, to = self.focus, dir, "cycle focus");
     }
 

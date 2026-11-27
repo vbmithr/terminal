@@ -1792,6 +1792,48 @@ mod tests {
         assert_eq!(symbol_of(&app, pane).as_deref(), Some("MSFT US Equity"), "status: {}", app.status);
     }
 
+    /// Tab visits every pane, not only the one showing in each group: the hidden tabs too, group by
+    /// group in layout order, each shown as it is reached, round the ends and back with Shift+Tab.
+    /// The layout is a user's real one: a chart group of two tabs over a group of five and a single.
+    #[test]
+    fn tab_visits_every_pane_including_hidden_tabs() {
+        let mut app = test_app();
+        let ctx = egui::Context::default();
+        let mut make = |app: &mut TerminalApp| app.new_pane(PaneKind::Watchlist);
+        let ids: Vec<PaneId> = (0..8).map(|_| make(&mut app)).collect();
+        let [c1, c2, p1, p2, p3, p4, p5, side] = ids[..] else { panic!("eight panes") };
+        use crate::dock::{Dir, Node};
+        app.dock = Node::split(
+            Dir::Column,
+            vec![
+                Node::Tabs { panes: vec![c1, c2], active: 0 },
+                Node::split(
+                    Dir::Row,
+                    vec![
+                        Node::Tabs { panes: vec![p1, p2, p3, p4, p5], active: 4 },
+                        Node::Tabs { panes: vec![side], active: 0 },
+                    ],
+                ),
+            ],
+        );
+        app.focus = c1;
+        let mut visited = vec![app.focus];
+        for _ in 0..8 {
+            press(&mut app, &ctx, Key::Tab, Modifiers::NONE);
+            visited.push(app.focus);
+            assert!(app.dock.visible().contains(&app.focus), "the pane it lands on is the one showing");
+        }
+        assert_eq!(visited, vec![c1, c2, p1, p2, p3, p4, p5, side, c1], "every pane once, then round");
+        // And back the other way.
+        press(&mut app, &ctx, Key::Tab, Modifiers::SHIFT);
+        assert_eq!(app.focus, side);
+        press(&mut app, &ctx, Key::Tab, Modifiers::SHIFT);
+        assert_eq!(app.focus, p5);
+        press(&mut app, &ctx, Key::Tab, Modifiers::SHIFT);
+        assert_eq!(app.focus, p4, "a hidden tab, shown on arrival");
+        assert!(app.dock.visible().contains(&p4));
+    }
+
     /// Ctrl+PageDown and Ctrl+PageUp go from tab to tab in the focused group, round the ends; a
     /// group of one tab says so.
     #[test]

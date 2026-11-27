@@ -233,7 +233,7 @@ impl TerminalApp {
                  security in a new tab beside the current one instead of replacing it, and Alt+Left and \
                  Alt+Right step the focused pane back and forward through the symbols it showed. Ctrl+PageDown \
                  and Ctrl+PageUp move between the tabs of a group, Ctrl+Alt+Arrows between panes by \
-                 direction, and Tab and Shift+Tab cycle through them.",
+                 direction, and Tab and Shift+Tab visit every pane in turn, hidden tabs included.",
             );
 
             section(ui, "Securities");
