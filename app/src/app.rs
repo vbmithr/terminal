@@ -326,6 +326,8 @@ pub struct Pane {
     pub title: Option<String>,
     /// Set while popped out into its own window.
     pub window: Option<WindowGeometry>,
+    /// The symbols this pane showed before the one it shows, for Alt+Left and Alt+Right.
+    pub history: crate::symbol_history::SymbolHistory,
 }
 
 impl Pane {
@@ -431,6 +433,13 @@ pub struct TerminalApp {
     /// A command waiting for the sources to say they know its symbol, and that symbol's key. The
     /// last one typed is the only one that goes ahead.
     pending_nav: Option<(String, Command)>,
+    /// The symbol being opened (typed with Shift+Enter) goes in a new tab beside the focused
+    /// pane, not in it. Set when the command is run and used when it opens, which may be after
+    /// the sources have been asked about the symbol.
+    open_beside: bool,
+    /// Alt+Left and Alt+Right are moving a pane along its symbols: the change is not recorded
+    /// as one of the pane's own.
+    stepping: bool,
     /// Pointer picks in the command line's dropdown, decided outside the dropdown's own widgets:
     /// a click takes the text field's focus, which is what draws the rows, as it completes.
     dropdown_pick: dropdown::DropdownPick,
@@ -608,6 +617,8 @@ impl TerminalApp {
             search_pending: None,
             suggestion: None,
             pending_nav: None,
+            open_beside: false,
+            stepping: false,
             dropdown_pick: Default::default(),
             verified: HashSet::new(),
             cmd: String::new(),
@@ -735,6 +746,13 @@ impl TerminalApp {
     }
 
     fn execute(&mut self, input: &str) {
+        self.run(input, false);
+    }
+
+    /// Run a command line; a symbol in it opens in a new tab beside the focused pane when `beside`
+    /// (Shift+Enter), and replaces the focused pane's symbol otherwise (Enter).
+    fn run(&mut self, input: &str, beside: bool) {
+        self.open_beside = beside;
         // A bare word the front lists as a symbol (`BTCUSDT`) is that listing when it is the only
         // one, and a question when the same symbol is listed on several venues or kinds: nothing
         // is opened by guessing a venue.
@@ -754,6 +772,7 @@ impl TerminalApp {
             }
         }
         let Some(cmd) = command::parse(input) else {
+            self.open_beside = false;
             self.status = format!("Unknown command: {input}  (HELP lists functions)");
             return;
         };
@@ -771,7 +790,10 @@ impl TerminalApp {
             self.pending_nav = Some((key, cmd));
             return;
         }
+        // Shift+Enter applies to the symbol it was typed with, and to nothing after it.
+        let beside = std::mem::take(&mut self.open_beside);
         match cmd {
+            Command::Symbol(s) if beside => self.open_security_in_new_tab(&s),
             Command::Symbol(s) => self.open_security(&s),
             Command::SymbolFunction(s, Function::Congress) => {
                 self.open_panel(PaneKind::Ticker { symbol: s.clone(), trades: Vec::new(), loading: true });
@@ -1078,7 +1100,10 @@ impl TerminalApp {
                                 self.verified.insert(symbol);
                                 self.dispatch(cmd);
                             }
-                            Some(error) => self.status = format!("No data for {symbol}: {error}"),
+                            Some(error) => {
+                                self.open_beside = false;
+                                self.status = format!("No data for {symbol}: {error}");
+                            }
                         }
                     }
                 }
@@ -1284,6 +1309,10 @@ impl TerminalApp {
             | A::ResetView
             | A::LogScale
             | A::Magnet => self.focused_is_chart(),
+            // Only a pane that shows a security has symbols to go back and forward along.
+            A::SymbolBack | A::SymbolForward => {
+                self.idx(self.focus).is_some_and(|i| self.panes[i].kind.symbol().is_some())
+            }
             // Otherwise ⇧P types a P into the command line.
             A::TogglePerp => self.focused_symbol().is_some_and(|s| self.switch_target(&s).is_some()),
             a => a.layout_slot().is_none_or(|i| i < self.layout_names.len()),
@@ -1329,6 +1358,8 @@ impl TerminalApp {
             A::ResetView => self.with_chart(|c, _| c.reset_view()),
             A::LogScale => self.with_chart(|c, _| c.log = !c.log),
             A::Magnet => self.with_chart(|c, _| c.magnet = !c.magnet),
+            A::SymbolBack => self.step_symbol(true),
+            A::SymbolForward => self.step_symbol(false),
             a => {
                 if let Some(spec) = a.panel_spec() {
                     self.apply(Function::NewPanel(spec.into()));
@@ -1602,6 +1633,124 @@ impl eframe::App for TerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The real app over the sample provider and a throwaway data folder (tests never touch the
+    /// user's), with its first chart focused.
+    fn test_app() -> TerminalApp {
+        let ctx = egui::Context::default();
+        let provider: tr_data::Provider = std::sync::Arc::new(tr_data::sample::SampleProvider::default());
+        let worker = Worker::spawn(ctx.clone(), provider).expect("worker");
+        let mut app = TerminalApp::new(&ctx, worker, "sample".into());
+        let chart = app.panes.iter().find(|p| matches!(p.kind, PaneKind::Chart(_))).map(|p| p.id).expect("a chart");
+        app.focus = chart;
+        app
+    }
+
+    fn symbol_of(app: &TerminalApp, id: PaneId) -> Option<String> {
+        app.idx(id).and_then(|i| app.panes[i].kind.symbol().map(str::to_string))
+    }
+
+    /// Shift+Enter opens the symbol as a new chart in a new tab, looking like the chart it was
+    /// typed from, and leaves that chart showing what it showed.
+    #[test]
+    fn a_symbol_opened_beside_is_a_new_tab_and_the_old_chart_stays() {
+        let mut app = test_app();
+        let old = app.focus;
+        let was = symbol_of(&app, old).expect("a symbol");
+        let panes = app.panes.len();
+        app.open_security_in_new_tab("btcusdt bfu perp");
+        assert_eq!(app.panes.len(), panes + 1, "one pane more");
+        let new = app.focus;
+        assert_ne!(new, old, "the new tab has the focus");
+        assert_eq!(symbol_of(&app, new).as_deref(), Some("BTCUSDT BFU Perp"));
+        assert_eq!(symbol_of(&app, old), Some(was), "the chart it was typed from is untouched");
+        assert!(app.dock.contains(new), "the new tab is docked");
+        assert_eq!(app.panes[app.idx(new).unwrap()].link, None, "it is on its own, not in a link group");
+        assert!(matches!(app.panes[app.idx(new).unwrap()].kind, PaneKind::Chart(_)));
+        // The same symbol typed plainly replaces, as before.
+        app.focus = old;
+        app.open_security("MSFT");
+        assert_eq!(symbol_of(&app, old).as_deref(), Some("MSFT US Equity"));
+        assert_eq!(app.panes.len(), panes + 1, "no pane more");
+    }
+
+    /// Alt+Left and Alt+Right move a pane along the symbols it showed, a symbol typed after going
+    /// back drops what was ahead, and a pane with no earlier symbol says so.
+    #[test]
+    fn a_pane_steps_back_and_forward_along_its_symbols() {
+        let mut app = test_app();
+        let pane = app.focus;
+        let first = symbol_of(&app, pane).expect("a symbol");
+        app.open_security("MSFT");
+        app.open_security("NVDA");
+        assert_eq!(symbol_of(&app, pane).as_deref(), Some("NVDA US Equity"));
+        app.step_symbol(true);
+        assert_eq!(symbol_of(&app, pane).as_deref(), Some("MSFT US Equity"));
+        app.step_symbol(true);
+        assert_eq!(symbol_of(&app, pane), Some(first.clone()));
+        app.step_symbol(true);
+        assert_eq!(symbol_of(&app, pane), Some(first), "nothing before the first");
+        assert!(app.status.contains("no earlier symbol"), "{}", app.status);
+        app.step_symbol(false);
+        app.step_symbol(false);
+        assert_eq!(symbol_of(&app, pane).as_deref(), Some("NVDA US Equity"));
+        app.step_symbol(false);
+        assert!(app.status.contains("no later symbol"), "{}", app.status);
+        // Going back and typing something else drops NVDA from ahead.
+        app.step_symbol(true);
+        app.open_security("TSLA");
+        app.step_symbol(false);
+        assert_eq!(symbol_of(&app, pane).as_deref(), Some("TSLA US Equity"), "nothing ahead after a new symbol");
+        app.step_symbol(true);
+        assert_eq!(symbol_of(&app, pane).as_deref(), Some("MSFT US Equity"));
+    }
+
+    /// A pane that shows no security has no symbol history, and says so instead of failing.
+    #[test]
+    fn a_pane_without_a_security_has_no_symbol_history() {
+        let mut app = test_app();
+        let watch = app.new_pane(PaneKind::Watchlist);
+        app.dock_pane(watch, Some(app.focus), crate::dock::Zone::Right);
+        assert_eq!(app.focus, watch);
+        app.step_symbol(true);
+        assert!(app.status.contains("has a symbol history"), "{}", app.status);
+    }
+
+    /// Shift+Enter applies to the symbol it was typed with: a catalog symbol opens at once in a new
+    /// tab, and one the sources must vouch for first keeps the request until they have, then
+    /// opens in a new tab too; and it applies to nothing after that.
+    #[test]
+    fn shift_enter_carries_through_the_check_and_applies_once() {
+        let mut app = test_app();
+        let old = app.focus;
+        let panes = app.panes.len();
+        app.run("MSFT", true);
+        assert_eq!(app.panes.len(), panes + 1, "a catalog symbol opens beside at once");
+        assert!(!app.open_beside, "the request is used up");
+
+        // A symbol the app cannot vouch for waits for the sources, and still opens beside.
+        app.focus = old;
+        app.run("XXXXX", true);
+        assert_eq!(app.panes.len(), panes + 1, "nothing opens before the sources answer");
+        assert!(app.open_beside, "the request waits with the symbol");
+        let (key, cmd) = app.pending_nav.take().expect("the symbol is being checked");
+        app.verified.insert(key.clone());
+        app.dispatch(cmd);
+        assert_eq!(app.panes.len(), panes + 2, "now it opens, in a tab");
+        assert_eq!(symbol_of(&app, app.focus).as_deref(), Some(key.as_str()));
+        assert!(!app.open_beside);
+
+        // The next Enter replaces, as ever.
+        app.focus = old;
+        app.run("NVDA", false);
+        assert_eq!(app.panes.len(), panes + 2);
+        assert_eq!(symbol_of(&app, old).as_deref(), Some("NVDA US Equity"));
+
+        // A command that is not a symbol does not keep the request for the next one.
+        app.run("AAPL", true);
+        app.run("5", false);
+        assert!(!app.open_beside);
+    }
 
     #[test]
     fn a_book_pane_asks_again_once_answered() {

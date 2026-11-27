@@ -367,12 +367,13 @@ impl TerminalApp {
             self.focus_cmd = false;
         }
         let focused = resp.has_focus();
-        let (enter, esc, up, down) = ui.input(|i| {
+        let (enter, esc, up, down, shift) = ui.input(|i| {
             (
                 i.key_pressed(Key::Enter),
                 i.key_pressed(Key::Escape),
                 i.key_pressed(Key::ArrowUp),
                 i.key_pressed(Key::ArrowDown),
+                i.modifiers.shift,
             )
         });
         if (resp.lost_focus() && enter) || go_clicked {
@@ -381,9 +382,11 @@ impl TerminalApp {
                 ui.ctx().request_repaint();
             }
             let input = std::mem::take(&mut self.cmd);
+            // Shift+Enter opens a symbol in a new tab beside the focused pane instead of in it.
+            let beside = enter && shift;
             match self.suggestion.take().and_then(|i| suggestions.get(i)) {
-                Some(pick) => self.execute(&pick.key),
-                None if !input.trim().is_empty() => self.execute(&input),
+                Some(pick) => self.run(&pick.key, beside),
+                None if !input.trim().is_empty() => self.run(&input, beside),
                 None => {}
             }
             self.cmd_hist_pos = None;
@@ -926,6 +929,58 @@ fn provider_label(provider: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{provider_label, source_chip};
+
+    /// Shift+Enter ends a single-line field as Enter does, and the modifier can be read in the same
+    /// frame: the command line's "open in a new tab beside" depends on exactly that.
+    #[test]
+    fn shift_enter_leaves_a_single_line_field_like_enter() {
+        use egui::{Event, Id, Key, Modifiers, Pos2, RawInput, Rect, TextEdit, vec2};
+        let ctx = egui::Context::default();
+        let id = Id::new("command-line");
+        let mut text = String::from("BTCUSDT BFU Perp");
+        let mut frame = |events: Vec<Event>, ask_focus: bool| {
+            let input = RawInput {
+                events,
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(600.0, 400.0))),
+                ..Default::default()
+            };
+            let mut seen = (false, false, false);
+            let mut output = ctx.run_ui(input, |ui| {
+                let out = TextEdit::singleline(&mut text).id(id).desired_width(300.0).show(ui);
+                if ask_focus {
+                    out.response.request_focus();
+                }
+                seen = (
+                    out.response.lost_focus(),
+                    ui.input(|i| i.key_pressed(Key::Enter)),
+                    ui.input(|i| i.modifiers.shift),
+                );
+            });
+            output.textures_delta.clear();
+            seen
+        };
+        frame(vec![], true);
+        frame(vec![], false);
+        let enter = |modifiers| Event::Key {
+            key: Key::Enter,
+            physical_key: Some(Key::Enter),
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        assert_eq!(
+            frame(vec![Event::ModifiersChanged(Modifiers::SHIFT), enter(Modifiers::SHIFT)], false),
+            (true, true, true)
+        );
+
+        // Plain Enter leaves it too, without the modifier.
+        frame(vec![], true);
+        frame(vec![], false);
+        assert_eq!(
+            frame(vec![Event::ModifiersChanged(Modifiers::NONE), enter(Modifiers::NONE)], false),
+            (true, true, false)
+        );
+    }
 
     #[test]
     fn the_source_tooltip_names_the_provider() {

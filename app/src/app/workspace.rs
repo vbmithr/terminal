@@ -14,7 +14,7 @@ use crate::anim;
 use crate::congress_view::{Action, FeedFilter};
 use crate::dock::{Dir, Node, PaneId, Zone};
 use crate::layout::Layout;
-use crate::layouts::{LayoutDoc, Link, SavedPane, WindowGeometry};
+use crate::layouts::{LayoutDoc, Link, PaneSettings, SavedPane, WindowGeometry};
 use crate::theme::{self, amber, dp, mono, muted, text, ui_font};
 use crate::widgets::{self, Icon};
 use crate::worker::{Request, Worker};
@@ -393,7 +393,7 @@ impl TerminalApp {
         let id = self.next_id;
         self.next_id += 1;
         let kind = self.init_kind(id, kind);
-        self.panes.push(Pane { id, kind, link: None, title: None, window: None });
+        self.panes.push(Pane { id, kind, link: None, title: None, window: None, history: Default::default() });
         id
     }
 
@@ -435,7 +435,10 @@ impl TerminalApp {
         self.next_id += 1;
         let kind = self.init_kind(new, kind);
         let Some(i) = self.idx(id) else { return new };
-        let old = std::mem::replace(&mut self.panes[i], Pane { id: new, kind, link: None, title: None, window: None });
+        let old = std::mem::replace(
+            &mut self.panes[i],
+            Pane { id: new, kind, link: None, title: None, window: None, history: Default::default() },
+        );
         self.panes[i].link = old.link;
         self.panes[i].window = old.window;
         self.dock.replace(id, new);
@@ -489,6 +492,7 @@ impl TerminalApp {
     pub(super) fn set_pane_symbol(&mut self, i: usize, symbol: &str) -> bool {
         let id = self.panes[i].id;
         let key = tr_data::security(symbol).key();
+        let before = self.panes[i].kind.symbol().map(str::to_string);
         match &mut self.panes[i].kind {
             PaneKind::Chart(c) => {
                 if c.symbol != key {
@@ -500,12 +504,12 @@ impl TerminalApp {
                     *s = key.clone();
                     trades.clear();
                     *loading = true;
-                    self.worker.send(Request::TickerTrades { pane: id, symbol: key });
+                    self.worker.send(Request::TickerTrades { pane: id, symbol: key.clone() });
                 }
             }
             PaneKind::News(n) => {
                 if n.symbol.as_deref() != Some(key.as_str()) {
-                    **n = NewsPane::new(Some(key));
+                    **n = NewsPane::new(Some(key.clone()));
                 }
             }
             PaneKind::OrderBook(b) => {
@@ -520,7 +524,36 @@ impl TerminalApp {
             }
             _ => return false,
         }
+        // The pane left its old symbol on its own (not by Alt+Left or Alt+Right): it can go back.
+        if let Some(before) = before
+            && before != key
+            && !self.stepping
+        {
+            self.panes[i].history.left(&before);
+        }
         true
+    }
+
+    /// Alt+Left and Alt+Right: move the focused pane along the symbols it showed, `back` for the
+    /// one before. Its link group follows, as for a symbol typed.
+    pub(super) fn step_symbol(&mut self, back: bool) {
+        let Some(i) = self.idx(self.focus) else { return };
+        let Some(current) = self.panes[i].kind.symbol().map(str::to_string) else {
+            self.status = "Only a pane that shows a security has a symbol history".into();
+            return;
+        };
+        let target = if back { self.panes[i].history.back(&current) } else { self.panes[i].history.forward(&current) };
+        let Some(target) = target else {
+            self.status = format!("{current}: no {} symbol in this pane", if back { "earlier" } else { "later" });
+            return;
+        };
+        self.stepping = true;
+        self.set_pane_symbol(i, &target);
+        self.stepping = false;
+        match self.panes[i].link {
+            Some(l) => self.broadcast(l, &target, Some(self.focus)),
+            None => self.status = target,
+        }
     }
 
     /// Load `symbol` into every symbol-driven pane of `link` (except `except`).
@@ -583,6 +616,33 @@ impl TerminalApp {
                 None => self.status = key,
             }
         }
+    }
+
+    /// Open `symbol` as a new chart in a new tab beside the focused pane (Shift+Enter), looking
+    /// like the chart being looked at: its timeframe, type and indicators. The tab is on its own,
+    /// not in the focused pane's link group, so the previous symbol stays where it is.
+    pub(super) fn open_security_in_new_tab(&mut self, symbol: &str) {
+        let key = tr_data::security(symbol).key();
+        let settings =
+            crate::layouts::chart_settings_like(&key, &self.prefs.panels, self.looked_at_chart_settings().as_ref());
+        let target = self.focused_visible();
+        let id = self.new_pane(PaneKind::from_settings(settings));
+        self.dock_pane(id, target, Zone::Center);
+        self.status = format!("{key} (new tab)");
+    }
+
+    /// The settings of the chart the user is looking at: the focused one, else a visible one, else
+    /// any.
+    fn looked_at_chart_settings(&self) -> Option<PaneSettings> {
+        let chart = |id: PaneId| {
+            self.idx(id).and_then(|i| match &self.panes[i].kind {
+                PaneKind::Chart(_) => Some(self.panes[i].kind.settings()),
+                _ => None,
+            })
+        };
+        chart(self.focus)
+            .or_else(|| self.dock.visible().into_iter().find_map(chart))
+            .or_else(|| self.panes.iter().find_map(|p| chart(p.id)))
     }
 
     // ---- choosing where things open ------------------------------------------------------

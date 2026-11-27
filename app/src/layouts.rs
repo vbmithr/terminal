@@ -280,6 +280,31 @@ pub fn chart_settings(symbol: &str, d: &crate::prefs::PanelDefaults) -> PaneSett
     }
 }
 
+/// The chart a new tab opens for `symbol`: the defaults, looking like the chart being looked at
+/// (`like`) in its timeframe, type, scale and indicators. What belongs to that chart's own
+/// symbol (its drawings, its comparison) is not carried over.
+pub fn chart_settings_like(symbol: &str, d: &crate::prefs::PanelDefaults, like: Option<&PaneSettings>) -> PaneSettings {
+    let mut new = chart_settings(symbol, d);
+    if let (
+        Some(PaneSettings::Chart { tf, chart_type, log, indicators, show_volume, show_congress, magnet, .. }),
+        PaneSettings::Chart {
+            tf: t,
+            chart_type: ct,
+            log: l,
+            indicators: ind,
+            show_volume: sv,
+            show_congress: sc,
+            magnet: m,
+            ..
+        },
+    ) = (like, &mut new)
+    {
+        (*t, *ct, *l, *ind, *sv, *sc, *m) =
+            (*tf, *chart_type, *log, indicators.clone(), *show_volume, *show_congress, *magnet);
+    }
+    new
+}
+
 /// The layouts folder and its files.
 pub struct Store {
     pub dir: PathBuf,
@@ -428,6 +453,42 @@ mod tests {
     use super::*;
     use crate::dock::Zone;
     use crate::prefs::PanelDefaults;
+
+    /// A new tab for another symbol looks like the chart being looked at, and carries nothing that
+    /// belonged to that chart's own symbol.
+    #[test]
+    fn a_new_tab_keeps_the_look_of_the_chart_beside_it() {
+        let d = PanelDefaults::default();
+        let mut like = chart_settings("AAPL US Equity", &d);
+        let PaneSettings::Chart { tf, log, magnet, show_volume, compare, .. } = &mut like else { panic!("a chart") };
+        *tf = tr_core::Timeframe::M5;
+        *log = true;
+        *magnet = true;
+        *show_volume = !*show_volume;
+        *compare = Some("MSFT US Equity".into());
+        let PaneSettings::Chart { show_volume: looked_volume, .. } = like.clone() else { panic!() };
+
+        let PaneSettings::Chart { symbol, tf, log, magnet, show_volume, compare, drawings, indicators, .. } =
+            chart_settings_like("BTCUSDT BFU Perp", &d, Some(&like))
+        else {
+            panic!("a chart")
+        };
+        assert_eq!(symbol, "BTCUSDT BFU Perp");
+        assert_eq!(tf, tr_core::Timeframe::M5);
+        assert!(log && magnet);
+        assert_eq!(show_volume, looked_volume);
+        assert_eq!(indicators, crate::command::default_indicators());
+        assert_eq!(compare, None, "the other chart's comparison is not this symbol's");
+        assert!(drawings.is_empty());
+
+        // With no chart to look like, it is the defaults.
+        assert_eq!(chart_settings_like("BTCUSDT BFU Perp", &d, None), chart_settings("BTCUSDT BFU Perp", &d));
+        // A pane that is not a chart is no model either.
+        assert_eq!(
+            chart_settings_like("BTCUSDT BFU Perp", &d, Some(&PaneSettings::Watchlist)),
+            chart_settings("BTCUSDT BFU Perp", &d)
+        );
+    }
 
     fn temp_store(tag: &str) -> Store {
         let dir = std::env::temp_dir().join(format!("tr-layouts-{tag}-{}", std::process::id()));

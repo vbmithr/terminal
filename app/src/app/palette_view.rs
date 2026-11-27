@@ -90,6 +90,8 @@ const ACTIONS: &[(Action, &str)] = &[
     (Action::SwapSidebarSide, "swap flip sidebar side left right"),
     (Action::NextPane, "focus cycle"),
     (Action::PrevPane, "focus cycle"),
+    (Action::SymbolBack, "back previous earlier symbol history"),
+    (Action::SymbolForward, "forward next later symbol history"),
     (Action::NewTab, "chart tab"),
     (Action::SaveLayout, "layout workspace"),
     (Action::ResetView, "chart zoom fit"),

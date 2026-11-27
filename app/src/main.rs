@@ -17,6 +17,7 @@ mod prefs;
 #[cfg(all(feature = "rayforce-history", not(target_arch = "wasm32")))]
 mod rayforce_history;
 mod storage;
+mod symbol_history;
 mod theme;
 mod themes;
 #[cfg(target_arch = "wasm32")]

@@ -237,6 +237,8 @@ pub enum Action {
     ResetView,
     LogScale,
     Magnet,
+    SymbolBack,
+    SymbolForward,
     Layout1,
     Layout2,
     Layout3,
@@ -249,7 +251,7 @@ pub enum Action {
 }
 
 impl Action {
-    pub const ALL: [Action; 48] = [
+    pub const ALL: [Action; 50] = [
         Action::Help,
         Action::Congress,
         Action::Politicians,
@@ -289,6 +291,8 @@ impl Action {
         Action::ResetView,
         Action::LogScale,
         Action::Magnet,
+        Action::SymbolBack,
+        Action::SymbolForward,
         Action::Layout1,
         Action::Layout2,
         Action::Layout3,
@@ -343,6 +347,8 @@ impl Action {
             Action::ResetView => "Reset chart view".into(),
             Action::LogScale => "Toggle log scale".into(),
             Action::Magnet => "Toggle magnet".into(),
+            Action::SymbolBack => "Previous symbol in this pane".into(),
+            Action::SymbolForward => "Next symbol in this pane".into(),
             a => format!("Switch to layout {}", a.layout_slot().unwrap_or(0) + 1),
         }
     }
@@ -363,6 +369,8 @@ impl Action {
             | A::ClosePane
             | A::PopOut
             | A::Settings
+            | A::SymbolBack
+            | A::SymbolForward
             | A::CommandPalette => "Workspace",
             a if a.layout_slot().is_some() || a == A::SaveLayout => "Layouts",
             A::DrawTrendline
@@ -579,6 +587,8 @@ impl Default for Keymap {
         bind(Action::ResetView, "Alt+R");
         bind(Action::LogScale, "Alt+L");
         bind(Action::Magnet, "Alt+M");
+        bind(Action::SymbolBack, "Alt+Left");
+        bind(Action::SymbolForward, "Alt+Right");
         // ⌘1…⌘9, ⌘0 open panels; ⌥1…⌥9 switch saved layouts.
         bind(Action::NewOptions, "Cmd+Shift+O");
         bind(Action::SwapSidebarSide, "Cmd+Alt+S");
@@ -777,6 +787,8 @@ mod tests {
         assert_eq!(k.action_for(Key::Num0, Modifiers::COMMAND), Some(Action::NewSearch));
         assert_eq!(k.action_for(Key::Num3, Modifiers::ALT), Some(Action::Layout3));
         assert_eq!(k.action_for(Key::K, Modifiers::COMMAND), Some(Action::CommandPalette));
+        assert_eq!(k.action_for(Key::ArrowLeft, Modifiers::ALT), Some(Action::SymbolBack));
+        assert_eq!(k.action_for(Key::ArrowRight, Modifiers::ALT), Some(Action::SymbolForward));
         // Every action has a default binding, and no two share one.
         let chords: Vec<Chord> = Action::ALL.iter().filter_map(|a| k.chord(*a)).collect();
         assert_eq!(chords.len(), Action::ALL.len());
