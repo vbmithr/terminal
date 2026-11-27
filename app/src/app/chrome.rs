@@ -8,7 +8,6 @@ use egui::{
     Ui, UiBuilder, ViewportCommand, pos2, vec2,
 };
 use tr_data::SearchHit;
-use web_time::Instant;
 
 use super::{OpenIn, PaneKind, TerminalApp};
 use crate::anim;
@@ -363,7 +362,7 @@ impl TerminalApp {
             // The front and the provider are asked for what is typed whether or not the built-in
             // catalog knows it: a listing only the front has (DOGEUSDT) must still be offered.
             if wants_search(&q) {
-                self.search_pending = Some((q, Instant::now()));
+                super::queue_search(&mut self.search_pending, ui.ctx(), q);
             }
         }
         if self.focus_cmd {

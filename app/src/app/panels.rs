@@ -1,7 +1,5 @@
 //! Pane content for every panel kind.
 
-use web_time::Instant;
-
 use egui::{Align2, Color32, Rect, RichText, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
 use tr_data::OrderBook;
 
@@ -65,7 +63,7 @@ impl TerminalApp {
                 let (a, changed) = markets_view::search(ui, query, hits, &perps);
                 actions.extend(a);
                 if changed && query.trim().len() >= 2 {
-                    self.search_pending = Some((query.clone(), Instant::now()));
+                    super::queue_search(&mut self.search_pending, ui.ctx(), query.clone());
                 }
             }
             PaneKind::News(n) => {

@@ -42,6 +42,23 @@ use chrome::{SIDEBAR_W, STATUS_H, SidebarCmd};
 use settings_view::SettingsTab;
 
 /// How often a visible order book pane asks for its book.
+/// Extra wait asked of a repaint scheduled for the end of the debounce: egui takes about one frame (a
+/// sixtieth of a second) off a requested delay, which would wake the window just before the pause
+/// is over, and the search would then wait for the idle heartbeat.
+const SEARCH_WAKE_MARGIN: Duration = Duration::from_millis(40);
+
+/// Queue a network search for `query`, sent once the typing has paused for [`SEARCH_DEBOUNCE`]. The
+/// pause is noticed in a frame, and an idle window repaints only on its slow heartbeat, so a repaint
+/// is asked for at the moment the pause ends (and `periodic` asks again if a frame comes too early):
+/// without it the request waited for the next heartbeat, up to half a second late.
+fn queue_search(pending: &mut Option<(String, Instant)>, ctx: &egui::Context, query: String) {
+    *pending = Some((query, Instant::now()));
+    ctx.request_repaint_after(SEARCH_DEBOUNCE + SEARCH_WAKE_MARGIN);
+}
+
+/// How long typing must pause before the network search for it is sent.
+const SEARCH_DEBOUNCE: Duration = Duration::from_millis(300);
+
 const BOOK_POLL: Duration = Duration::from_millis(400);
 
 pub enum PaneKind {
@@ -1416,7 +1433,7 @@ impl TerminalApp {
         }
     }
 
-    fn periodic(&mut self) {
+    fn periodic(&mut self, ctx: &egui::Context) {
         let visible = self.visible_panes();
         let shown = |f: &dyn Fn(&PaneKind) -> bool| visible.iter().any(|&i| f(&self.panes[i].kind));
         let visible_wl = self.sidebar_open || shown(&|k| matches!(k, PaneKind::Watchlist));
@@ -1465,11 +1482,16 @@ impl TerminalApp {
                 _ => {}
             }
         }
-        if let Some((q, at)) = &self.search_pending
-            && at.elapsed() > Duration::from_millis(300)
-        {
-            self.worker.send(Request::Search(q.clone()));
-            self.search_pending = None;
+        if let Some((q, at)) = &self.search_pending {
+            let waited = at.elapsed();
+            if waited > SEARCH_DEBOUNCE {
+                self.worker.send(Request::Search(q.clone()));
+                self.search_pending = None;
+            } else {
+                // Not yet due: be woken when it is, not by the idle heartbeat. The margin covers the
+                // frame time egui takes off a requested delay.
+                ctx.request_repaint_after(SEARCH_DEBOUNCE - waited + SEARCH_WAKE_MARGIN);
+            }
         }
         if self.last_feed.is_none_or(|t| t.elapsed() > Duration::from_secs(60)) {
             self.worker.send(Request::Latest { limit: 2_000 });
@@ -1577,7 +1599,7 @@ impl eframe::App for TerminalApp {
         }
         theme::refresh(&ctx, &self.themes[ti], self.system_accent);
         self.drain();
-        self.periodic();
+        self.periodic(&ctx);
 
         let screen = ui.max_rect();
         let open = anim::spring_with(
@@ -1682,6 +1704,49 @@ impl eframe::App for TerminalApp {
 
 #[cfg(test)]
 mod tests {
+
+    /// A frame that comes before the pause is over (a keystroke's own, say) keeps the search pending and asks
+    /// to be woken for the rest of it, rather than leaving it to the idle heartbeat; one that comes
+    /// after sends it.
+    #[test]
+    fn a_frame_before_the_pause_is_over_schedules_the_rest_and_one_after_sends_it() {
+        let mut app = test_app();
+        let ctx = egui::Context::default();
+        let delays = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = delays.clone();
+        ctx.set_request_repaint_callback(move |info| seen.lock().expect("lock").push(info.delay));
+        app.search_pending = Some(("UST".into(), Instant::now()));
+        app.periodic(&ctx);
+        assert!(app.search_pending.is_some(), "not yet due: still pending");
+        {
+            let delays = delays.lock().expect("lock");
+            assert!(
+                delays.iter().any(|d| *d > Duration::from_millis(200) && *d < Duration::from_millis(400)),
+                "woken for the rest of the pause, not the 500 ms heartbeat: {delays:?}"
+            );
+        }
+        app.search_pending = Some(("UST".into(), Instant::now() - SEARCH_DEBOUNCE - Duration::from_millis(1)));
+        app.periodic(&ctx);
+        assert!(app.search_pending.is_none(), "due: sent");
+    }
+
+    /// The pause that ends the typing is noticed in a frame, so a repaint is requested for it: the idle
+    /// window's own heartbeat is half a second, which made a search up to that late.
+    #[test]
+    fn a_queued_search_asks_for_a_repaint_when_the_pause_ends() {
+        let ctx = egui::Context::default();
+        let delays = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = delays.clone();
+        ctx.set_request_repaint_callback(move |info| seen.lock().expect("lock").push(info.delay));
+        let mut pending = None;
+        queue_search(&mut pending, &ctx, "UST".into());
+        assert_eq!(pending.as_ref().map(|(q, _)| q.as_str()), Some("UST"));
+        let delays = delays.lock().expect("lock");
+        assert!(
+            delays.iter().any(|d| *d > SEARCH_DEBOUNCE && *d < Duration::from_millis(400)),
+            "a repaint just after the debounce, not the 500 ms heartbeat: {delays:?}"
+        );
+    }
     use egui::Modifiers;
 
     use super::*;
