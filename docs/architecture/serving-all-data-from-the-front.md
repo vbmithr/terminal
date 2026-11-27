@@ -126,8 +126,8 @@ drift from IH's). The pull needs no stream to join and no initial fill.
   new listener), started by `instrhandler_service --rayforce-port N [--rayforce-bind ADDR]`,
   read-only, answering from the cache without the actor queue, with no credentials: bind it to a
   private address. One call, `(.ipc.send h (list 'ih_listings 'BFU 'BFC))`, answers a table
-  ordered by venue and symbol: `venue symbol kind base quote margin status expiry listing
-  delisting observed`, nulls as nulls, no argument meaning every venue. The mapping is in one
+  ordered by venue and symbol: `venue symbol kind base quote margin status live expiry
+  listing delisting observed`, nulls as nulls, no argument meaning every venue. The mapping is in one
   place there: `kind` is IH's own `Product.kind_string` (`spot`, `perp`, `future`, `option`,
   `index`, else `unknown`), so a future with no expiry is a perpetual and one with an expiry a
   dated future; a settled perpetual's delivery date is its `delisting`, not an expiry; `margin`
@@ -158,8 +158,11 @@ Checked against IH's real records on the dev host (2026-11-27, 75,151 listings o
   would have called it a perpetual, which is the case for reading the fields.
 - **`status` is the venue's last report, not the truth now.** `BTCUSDT_260925` expired in
   September and still reads `active`, with `expiry` and a `delisting` of the moment IH noticed
-  it gone. A client decides whether a listing is live from `expiry` and `delisting` against the
-  clock, not from `status` alone.
+  it gone: when a symbol leaves a venue's listing IH keeps its last record and stamps
+  `delisting`, and leaves `status` alone, by design. IH's own `is_live_at` already says the
+  contract is not live, so the endpoint serves that verdict as a `live` column, computed per
+  call. The front and Terminal filter on `live`, and never re-derive it from `status`,
+  `expiry` and `delisting`.
 - **Coverage:** every `perp` or `future` row has a margin, and no non-index row has an empty
   base. IH holds 7 BFU and 15 BFC dated futures, against the 53 in the klines archive: IH only
   knows what it has observed since 2026, so a listing delisted earlier has no record.
