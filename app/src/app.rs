@@ -1799,7 +1799,7 @@ mod tests {
     fn tab_visits_every_pane_including_hidden_tabs() {
         let mut app = test_app();
         let ctx = egui::Context::default();
-        let mut make = |app: &mut TerminalApp| app.new_pane(PaneKind::Watchlist);
+        let make = |app: &mut TerminalApp| app.new_pane(PaneKind::Watchlist);
         let ids: Vec<PaneId> = (0..8).map(|_| make(&mut app)).collect();
         let [c1, c2, p1, p2, p3, p4, p5, side] = ids[..] else { panic!("eight panes") };
         use crate::dock::{Dir, Node};
