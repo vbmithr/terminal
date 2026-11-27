@@ -120,6 +120,21 @@ enum FrontView {
     },
 }
 
+/// What the front's listings suggest for `query`: its own rows, none when it is not configured or
+/// does not answer.
+#[cfg(feature = "rayforce-history")]
+async fn front_hits(query: &str) -> Vec<SearchHit> {
+    match crate::rayforce_history::History::configured() {
+        Ok(Some(history)) => history.hits(query, 8).await,
+        _ => Vec::new(),
+    }
+}
+
+#[cfg(not(feature = "rayforce-history"))]
+async fn front_hits(_query: &str) -> Vec<SearchHit> {
+    Vec::new()
+}
+
 #[cfg(feature = "rayforce-history")]
 async fn front_view() -> FrontView {
     let history = match crate::rayforce_history::History::configured() {
@@ -242,7 +257,14 @@ fn resolve_report(input: &str, front: &FrontView) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "input      {input}");
     let Some(cmd) = command::parse(input) else {
-        let _ = writeln!(out, "command    not a command (HELP lists the functions)");
+        // A symbol that no equity ticker spells (`1000PEPEUSDT`) is no command either, but the
+        // command line still asks the front whether it lists it.
+        if let (Some(ticker), FrontView::Up { rows, .. }) = (command::bare_exchange_symbol(input), front) {
+            let _ = writeln!(out, "command    a bare word: the command line asks the front for {ticker}");
+            let _ = writeln!(out, "bare       {}", bare_line(&ticker, rows));
+        } else {
+            let _ = writeln!(out, "command    not a command (HELP lists the functions)");
+        }
         return out;
     };
     let _ = writeln!(out, "command    {cmd:?}");
@@ -267,12 +289,39 @@ fn resolve_report(input: &str, front: &FrontView) -> String {
         }
     }
     let _ = writeln!(out, "front      {}", front_line(front, &key, input));
+    if let (Some(ticker), FrontView::Up { rows, .. }) = (command::bare_exchange_symbol(input), front) {
+        let _ = writeln!(out, "bare       {}", bare_line(&ticker, rows));
+    }
+    let served =
+        matches!(front, FrontView::Up { rows, .. } if rows.iter().any(|r| !r.alias.is_empty() && r.alias == key));
+    // A bare word the front lists once is opened as that listing, whatever the equity guess says.
+    let bare_one = matches!(
+        (command::bare_exchange_symbol(input), front),
+        (Some(t), FrontView::Up { rows, .. })
+            if rows.iter().filter(|r| r.symbol.eq_ignore_ascii_case(&t) && !r.alias.is_empty()).count() == 1
+    );
     let opens = match command::needs_check(&cmd, &std::collections::HashSet::new()) {
+        _ if served || bare_one => "at once: the front lists it",
         Some(_) => "after the sources confirm the symbol (a pane opens only if they know it)",
         None => "at once",
     };
     let _ = writeln!(out, "opens      {opens}");
     out
+}
+
+/// What a bare symbol means to the front's listings: the one it names, several to ask about, or none.
+fn bare_line(ticker: &str, rows: &[Row]) -> String {
+    let keys: Vec<&str> = rows
+        .iter()
+        .filter(|r| r.symbol.eq_ignore_ascii_case(ticker))
+        .map(|r| r.alias.as_str())
+        .filter(|a| !a.is_empty())
+        .collect();
+    match keys.as_slice() {
+        [] => format!("{ticker} is no listing of the front"),
+        [key] => format!("{ticker} is the front's {key:?}, and opens it"),
+        several => format!("{ticker} is listed as {}: the command line asks which", several.join(", ")),
+    }
 }
 
 /// What the front makes of `key` (what the chart holds), and of the raw `input` when different.
@@ -304,7 +353,15 @@ async fn search(args: &[String]) -> Result<String> {
     if query.trim().is_empty() {
         return Err(Usage("search needs a query".into()).into());
     }
-    let hits = if net { tr_data::from_env_strict()?.search(query.trim()).await? } else { Vec::new() };
+    // The front's listings come first, as in the dropdown, then the provider's own hits.
+    let mut hits = front_hits(query.trim()).await;
+    if net {
+        for hit in tr_data::from_env_strict()?.search(query.trim()).await? {
+            if !hits.iter().any(|h| h.key == hit.key) {
+                hits.push(hit);
+            }
+        }
+    }
     Ok(search_report(query.trim(), &hits, net))
 }
 
@@ -318,7 +375,11 @@ fn search_report(query: &str, network: &[SearchHit], net: bool) -> String {
         out,
         "{} suggestion(s) for {query:?} ({})",
         hits.len(),
-        if net { "catalog, perps and the provider's search" } else { "catalog and perps; --net adds the provider" }
+        if net {
+            "the front's listings, catalog, perps and the provider's search"
+        } else {
+            "the front's listings, catalog and perps; --net adds the provider"
+        }
     );
     for h in &hits {
         let _ = writeln!(out, "  {:<8} {:<24} {}", h.class.label(), h.key, h.name);

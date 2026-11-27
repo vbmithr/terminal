@@ -445,6 +445,19 @@ impl Worker {
         Ok(Self { tx, rx })
     }
 
+    /// The keys of the front's listings whose symbol is `ticker`, from what it last said (never a
+    /// request): one when the ticker names a single listing, several when it is listed on more
+    /// than one venue or kind, none when the front has not said or lists none.
+    pub fn front_candidates(&self, ticker: &str) -> Vec<String> {
+        #[cfg(all(feature = "rayforce-history", not(target_arch = "wasm32")))]
+        return self.rayforce.as_ref().map(|history| history.candidates(ticker)).unwrap_or_default();
+        #[cfg(not(all(feature = "rayforce-history", not(target_arch = "wasm32"))))]
+        {
+            let _ = ticker;
+            Vec::new()
+        }
+    }
+
     /// Whether the Rayforce front served this key when last asked (never a request).
     pub fn has_chart_history(&self, symbol: &str) -> bool {
         #[cfg(all(feature = "rayforce-history", not(target_arch = "wasm32")))]
@@ -728,7 +741,19 @@ async fn handle(s: &Arc<Shared>, req: Request) {
             s.send(Response::OrderBook { pane, symbol, ask, book });
         }
         Request::Search(query) => {
-            let hits = s.provider.search(&query).await.unwrap_or_default();
+            // The front's own listings first: they are what a venue key opens. The provider's
+            // hits follow, without repeating a key.
+            #[allow(unused_mut)]
+            let mut hits: Vec<SearchHit> = Vec::new();
+            #[cfg(all(feature = "rayforce-history", not(target_arch = "wasm32")))]
+            if let Some(history) = &s.rayforce {
+                hits = history.hits(&query, 8).await;
+            }
+            for hit in s.provider.search(&query).await.unwrap_or_default() {
+                if !hits.iter().any(|h| h.key == hit.key) {
+                    hits.push(hit);
+                }
+            }
             s.send(Response::SearchHits { query, hits });
         }
     }

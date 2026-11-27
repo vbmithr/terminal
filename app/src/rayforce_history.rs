@@ -19,7 +19,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
 use rayforce_ipc::{Conn, ConnectOptions, Sym, Value, temporal};
-use tr_core::{Bar, Timeframe};
+use tr_core::{AssetClass, Bar, Timeframe};
+use tr_data::SearchHit;
 
 /// How long one request may take, connect and handshake included.
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -92,7 +93,34 @@ impl Listing {
             "future" => "Fut",
             _ => return None,
         };
-        Some(format!("{} {} {label}", self.symbol, self.venue))
+        // The text `Security::key()` writes, so a chart's key finds its listing.
+        Some(format!("{} {} {label}", self.symbol.to_ascii_uppercase(), self.venue.to_ascii_uppercase()))
+    }
+}
+
+impl Listing {
+    /// The dropdown's row for the listing, under `key`: what it is, in words, beside its venue.
+    fn hit(&self, key: String) -> SearchHit {
+        let kind = match self.kind.as_str() {
+            "spot" => "spot",
+            "perp" => "perpetual",
+            "future" => "future",
+            other => other,
+        };
+        let pair = if self.base.is_empty() { self.symbol.clone() } else { format!("{}/{}", self.base, self.quote) };
+        let mut name = format!("{pair} {kind}");
+        if !self.margin.is_empty() {
+            name.push_str(&format!(" · {}-margined", self.margin));
+        }
+        if !self.live {
+            name.push_str(" · not live");
+        }
+        let class = match self.kind.as_str() {
+            "perp" => AssetClass::Swap,
+            "future" => AssetClass::Future,
+            _ => AssetClass::Crypto,
+        };
+        SearchHit { key, name, class, exchange: Some(self.venue.clone()) }
     }
 }
 
@@ -111,11 +139,55 @@ pub struct Upstream {
     pub state: String,
 }
 
+/// What the front listed when last asked: the market keys it serves, each with the listing it
+/// names, and every row.
+#[derive(Debug, Default)]
+pub struct Served {
+    keys: HashMap<String, ListingRef>,
+    rows: Vec<Listing>,
+}
+
+impl Served {
+    fn from_rows(rows: Vec<Listing>) -> Self {
+        let keys = rows.iter().filter_map(|row| row.alias().map(|alias| (alias, row.reference()))).collect();
+        Self { keys, rows }
+    }
+
+    /// The keys of the listings whose own symbol is `ticker`, in any case, sorted.
+    fn candidates(&self, ticker: &str) -> Vec<String> {
+        let mut keys: Vec<String> =
+            self.rows.iter().filter(|row| row.symbol.eq_ignore_ascii_case(ticker)).filter_map(Listing::alias).collect();
+        keys.sort();
+        keys
+    }
+
+    /// Suggestions for what is typed: listings whose id, key or base asset contains `query`, live
+    /// ones first, at most `limit`. Only a kind that has a key is offered.
+    fn hits(&self, query: &str, limit: usize) -> Vec<SearchHit> {
+        let q = query.trim().to_ascii_uppercase();
+        if q.is_empty() {
+            return Vec::new();
+        }
+        let mut rows: Vec<(&Listing, String)> = self
+            .rows
+            .iter()
+            .filter_map(|row| row.alias().map(|alias| (row, alias)))
+            .filter(|(row, alias)| {
+                row.id.to_ascii_uppercase().contains(&q)
+                    || alias.to_ascii_uppercase().contains(&q)
+                    || row.base.to_ascii_uppercase().contains(&q)
+            })
+            .collect();
+        rows.sort_by(|a, b| b.0.live.cmp(&a.0.live).then_with(|| a.1.cmp(&b.1)));
+        rows.into_iter().take(limit).map(|(row, key)| row.hit(key)).collect()
+    }
+}
+
 pub struct History {
     host: String,
     port: u16,
-    /// The market keys the front served when last asked, each with the listing it names, and when.
-    keys: Mutex<Option<(Instant, Arc<HashMap<String, ListingRef>>)>>,
+    /// What the front served when last asked, and when.
+    served: Mutex<Option<(Instant, Arc<Served>)>>,
 }
 
 impl History {
@@ -138,13 +210,25 @@ impl History {
             .filter(|port| *port != 0)
             .with_context(|| format!("data.rayforce {address:?} has no valid port"))?;
         anyhow::ensure!(!host.trim().is_empty(), "data.rayforce {address:?} has no host");
-        Ok(Self { host: host.to_string(), port, keys: Mutex::new(None) })
+        Ok(Self { host: host.to_string(), port, served: Mutex::new(None) })
     }
 
     /// Whether the front served `key` when last asked: the cached answer, never a request, for
     /// the interface thread to decide with. False until the front has been asked once.
     pub fn knows(&self, key: &str) -> bool {
-        self.keys.lock().expect("keys lock").as_ref().is_some_and(|(_, keys)| keys.contains_key(key))
+        self.served.lock().expect("served lock").as_ref().is_some_and(|(_, served)| served.keys.contains_key(key))
+    }
+
+    /// The keys of the listings whose symbol is `ticker`, from what the front last said (never a
+    /// request): none when it has not been asked or lists none, one when `ticker` names a single
+    /// listing, several when the same symbol is listed on more than one venue or kind.
+    pub fn candidates(&self, ticker: &str) -> Vec<String> {
+        self.served
+            .lock()
+            .expect("served lock")
+            .as_ref()
+            .map(|(_, served)| served.candidates(ticker))
+            .unwrap_or_default()
     }
 
     /// Whether the front serves `key`, how a person types one of its listings (`BTCUSDT BFU Perp`).
@@ -157,29 +241,38 @@ impl History {
         self.resolve(key).await.is_some()
     }
 
-    /// The listing a market key names, from the front's list: the cached one, or a fresh one
-    /// once the cache is a minute old.
-    async fn resolve(&self, key: &str) -> Option<ListingRef> {
-        let cached = self.keys.lock().expect("keys lock").clone();
-        if let Some((at, keys)) = &cached {
-            if at.elapsed() < KEYS_TTL {
-                return keys.get(key).cloned();
-            }
+    /// What the front lists: the cached answer, or a fresh one once the cache is a minute old. A
+    /// front that cannot be asked keeps what it last said, and none ever asked says nothing.
+    async fn served(&self) -> Option<Arc<Served>> {
+        let cached = self.served.lock().expect("served lock").clone();
+        if let Some((at, served)) = &cached
+            && at.elapsed() < KEYS_TTL
+        {
+            return Some(served.clone());
         }
         let (host, port) = (self.host.clone(), self.port);
-        let asked = tokio::task::spawn_blocking(move || listings(&host, port)).await;
+        let asked = tokio::task::spawn_blocking(move || listing_rows(&host, port)).await;
         match asked.map_err(anyhow::Error::from).and_then(|result| result) {
-            Ok(keys) => {
-                let keys = Arc::new(keys);
-                let listing = keys.get(key).cloned();
-                *self.keys.lock().expect("keys lock") = Some((Instant::now(), keys));
-                listing
+            Ok(rows) => {
+                let served = Arc::new(Served::from_rows(rows));
+                *self.served.lock().expect("served lock") = Some((Instant::now(), served.clone()));
+                Some(served)
             }
             Err(error) => {
                 tracing::warn!("Rayforce front {}:{} did not list its listings: {error:#}", self.host, self.port);
-                cached.and_then(|(_, keys)| keys.get(key).cloned())
+                cached.map(|(_, served)| served)
             }
         }
+    }
+
+    /// The listing a market key names, from the front's list.
+    async fn resolve(&self, key: &str) -> Option<ListingRef> {
+        self.served().await?.keys.get(key).cloned()
+    }
+
+    /// Suggestions from the front's listings for what is typed, for the dropdown.
+    pub async fn hits(&self, query: &str, limit: usize) -> Vec<SearchHit> {
+        self.served().await.map(|served| served.hits(query, limit)).unwrap_or_default()
     }
 
     /// A page of bars for a chart's market key, the name of a listing the front lists.
@@ -278,16 +371,6 @@ fn request(
         .send_sync_timeout(&request, TIMEOUT)
         .with_context(|| format!("Rayforce history for {}", listing.label()))?;
     decode(&response)
-}
-
-/// The market keys the front serves, each with the listing it names: how a person types each
-/// listing of a kind that has a label. (A listing's display id is no key: the front takes a
-/// listing as a dict.)
-fn listings(host: &str, port: u16) -> anyhow::Result<HashMap<String, ListingRef>> {
-    Ok(listing_rows(host, port)?
-        .into_iter()
-        .filter_map(|row| row.alias().map(|alias| (alias, row.reference())))
-        .collect())
 }
 
 /// `front_listings` for every listing it has.
@@ -639,7 +722,7 @@ mod tests {
             eprintln!("skipping the Rayforce integration test: rayforce is not on PATH");
             return;
         };
-        let keys = listings("127.0.0.1", port).expect("listings");
+        let keys = Served::from_rows(listing_rows("127.0.0.1", port).expect("listings")).keys;
         assert_eq!(
             keys,
             HashMap::from([
@@ -816,6 +899,45 @@ mod tests {
         assert_eq!(items[2], Value::I64(5000));
     }
 
+    /// A bare symbol is the listings that carry it: one opens, several are asked about, and a
+    /// listing of a kind with no key (one the front does not know) is never offered.
+    #[test]
+    fn a_symbol_names_the_listings_that_carry_it() {
+        let served = Served::from_rows(decode_listings(&listing_table()).expect("rows"));
+        assert_eq!(
+            served.candidates("BTCUSDT"),
+            vec!["BTCUSDT BFU Perp".to_string(), "BTCUSDT BIN Curncy".to_string()]
+        );
+        assert_eq!(served.candidates("btcusdt").len(), 2, "in any case");
+        assert!(served.candidates("NEWUSDT").is_empty(), "unknown kind, no key");
+        assert!(served.candidates("ZZZ").is_empty());
+    }
+
+    /// The dropdown's rows say what each listing is, in words, beside its venue; a listing that is
+    /// not live is marked; nothing without a key is offered.
+    #[test]
+    fn suggestions_describe_the_listings() {
+        let served = Served::from_rows(decode_listings(&listing_table()).expect("rows"));
+        let hits = served.hits("btc", 8);
+        assert_eq!(hits.iter().map(|h| h.key.as_str()).collect::<Vec<_>>(), ["BTCUSDT BFU Perp", "BTCUSDT BIN Curncy"]);
+        assert_eq!(hits[0].name, "BTC/USDT perpetual · USDT-margined");
+        assert_eq!((hits[0].class, hits[0].exchange.as_deref()), (AssetClass::Swap, Some("BFU")));
+        assert_eq!(hits[1].name, "BTC/USDT spot");
+        assert_eq!((hits[1].class, hits[1].exchange.as_deref()), (AssetClass::Crypto, Some("BIN")));
+        assert_eq!(served.hits("bin/btc", 8).len(), 1, "the display id is searchable too");
+        assert_eq!(served.hits("btc", 1).len(), 1, "the limit cuts");
+        assert!(served.hits("", 8).is_empty());
+        assert!(served.hits("new", 8).is_empty(), "NEWUSDT has no key to offer");
+
+        let mut expired = decode_listings(&listing_table()).expect("rows");
+        expired[0].kind = "future".into();
+        expired[0].live = false;
+        let hits = Served::from_rows(expired).hits("btc", 8);
+        assert_eq!(hits[1].key, "BTCUSDT BFU Fut", "not live goes last");
+        assert_eq!(hits[1].name, "BTC/USDT future · USDT-margined · not live");
+        assert_eq!(hits[1].class, AssetClass::Future);
+    }
+
     /// A chart's key is looked up among the front's listings, and the listing it names goes to the
     /// front as a dict: the key is never sent, and never taken apart.
     #[tokio::test]
@@ -976,10 +1098,11 @@ mod tests {
         assert!(history.serves("BTCUSDT BFU Perp").await);
         server.join().expect("server");
         // Age the cache past its time to live, as a minute without a chart would.
-        let mut keys = history.keys.lock().expect("keys lock");
-        let (_, served) = keys.clone().expect("keys");
-        *keys = Some((Instant::now() - KEYS_TTL - Duration::from_secs(1), served));
-        drop(keys);
+        {
+            let mut cache = history.served.lock().expect("served lock");
+            let (_, served) = cache.clone().expect("served");
+            *cache = Some((Instant::now() - KEYS_TTL - Duration::from_secs(1), served));
+        }
         assert!(history.serves("BTCUSDT BFU Perp").await, "the stale answer stands when the front is away");
         assert!(!history.serves("AAPL US Equity").await);
     }

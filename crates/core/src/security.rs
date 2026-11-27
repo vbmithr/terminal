@@ -1,6 +1,10 @@
 //! Securities across asset classes, addressed with Bloomberg-style market keys:
 //! `AAPL US Equity`, `SPX Index`, `BTCUSD Curncy`, `EURUSD Curncy`, `US10Y Govt`, `CL1 Comdty`.
 //! Hyperliquid HIP-3 perps keep the venue's own name, `xyz:AAPL` (see [`crate::perps`]).
+//!
+//! A crypto instrument on an exchange adds its venue in the market slot, as a pricing source
+//! does in Bloomberg's: `BTCUSDT BIN Curncy` (spot), `BTCUSDT BFU Perp`, `BTCUSDT_260626 BFU Fut`.
+//! The key names the kind of instrument, never what it tracks.
 
 use std::fmt;
 
@@ -19,6 +23,11 @@ pub enum AssetClass {
     Cmdty,
     /// A Hyperliquid HIP-3 perpetual (`xyz:AAPL`): its own instrument, never the listed one.
     Perp,
+    /// A perpetual swap on an exchange venue (`BTCUSDT BFU Perp`). Until Hyperliquid's perps move
+    /// to a venue of their own, this is a separate class from [`AssetClass::Perp`].
+    Swap,
+    /// A dated future on an exchange venue (`BTCUSDT_260626 BFU Fut`).
+    Future,
 }
 
 /// The Bloomberg "yellow key" a security lives under.
@@ -32,11 +41,21 @@ pub enum YellowKey {
     /// HIP-3 perps, which Bloomberg has no key for. Nothing typed parses to it: a perp is named
     /// by its venue key (`xyz:AAPL`), and `PERP` after a security is a function.
     Perp,
+    /// A dated future on an exchange venue. Only read after a venue (`BTCUSDT_260626 BFU Fut`):
+    /// without one, `FUT` stays the old spelling of the commodity key.
+    Fut,
 }
 
 impl YellowKey {
-    pub const ALL: [YellowKey; 6] =
-        [YellowKey::Equity, YellowKey::Index, YellowKey::Curncy, YellowKey::Govt, YellowKey::Comdty, YellowKey::Perp];
+    pub const ALL: [YellowKey; 7] = [
+        YellowKey::Equity,
+        YellowKey::Index,
+        YellowKey::Curncy,
+        YellowKey::Govt,
+        YellowKey::Comdty,
+        YellowKey::Perp,
+        YellowKey::Fut,
+    ];
 
     /// Accepts `<CRNCY>`, `CURNCY`, `crncy`, `CMDTY`, `COMDTY`, `GOVT`, `INDEX`, `EQUITY`, `EQ`, `ETF`.
     pub fn parse(s: &str) -> Option<Self> {
@@ -59,6 +78,7 @@ impl YellowKey {
             YellowKey::Govt => "Govt",
             YellowKey::Comdty => "Comdty",
             YellowKey::Perp => "Perp",
+            YellowKey::Fut => "Fut",
         }
     }
 }
@@ -71,7 +91,8 @@ impl AssetClass {
             AssetClass::Fx | AssetClass::Crypto => YellowKey::Curncy,
             AssetClass::Govt => YellowKey::Govt,
             AssetClass::Cmdty => YellowKey::Comdty,
-            AssetClass::Perp => YellowKey::Perp,
+            AssetClass::Perp | AssetClass::Swap => YellowKey::Perp,
+            AssetClass::Future => YellowKey::Fut,
         }
     }
 
@@ -85,6 +106,8 @@ impl AssetClass {
             AssetClass::Govt => "Govt",
             AssetClass::Cmdty => "Comdty",
             AssetClass::Perp => "Perp",
+            AssetClass::Swap => "Perpetual",
+            AssetClass::Future => "Future",
         }
     }
 
@@ -94,16 +117,16 @@ impl AssetClass {
             AssetClass::Equity => 0.30,
             AssetClass::Etf | AssetClass::Index => 0.18,
             AssetClass::Fx => 0.08,
-            AssetClass::Crypto => 0.60,
+            AssetClass::Crypto | AssetClass::Swap | AssetClass::Future => 0.60,
             AssetClass::Govt => 0.20,
             AssetClass::Cmdty | AssetClass::Perp => 0.30,
         }
     }
 
-    /// Exchanges trade crypto around the clock, and HIP-3 perps too (even while the market they
-    /// reference is closed); everything else has sessions.
+    /// Exchanges trade crypto around the clock, and its derivatives and HIP-3 perps too (even while
+    /// the market they reference is closed); everything else has sessions.
     pub fn trades_24_7(self) -> bool {
-        matches!(self, AssetClass::Crypto | AssetClass::Perp)
+        matches!(self, AssetClass::Crypto | AssetClass::Perp | AssetClass::Swap | AssetClass::Future)
     }
 }
 
@@ -121,11 +144,24 @@ pub fn is_fiat(code: &str) -> bool {
 pub struct Security {
     pub ticker: String,
     pub class: AssetClass,
+    /// The venue of an exchange instrument (`BFU`, `BIN`): the market slot of its key. Absent for
+    /// everything else, and absent in every key saved before it existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub venue: Option<String>,
 }
 
 impl Security {
     pub fn new(ticker: impl Into<String>, class: AssetClass) -> Self {
-        Self { ticker: ticker.into().to_ascii_uppercase(), class }
+        Self { ticker: ticker.into().to_ascii_uppercase(), class, venue: None }
+    }
+
+    /// An instrument on an exchange venue, from the label of its key (`Curncy`, `Perp`, `Fut`).
+    pub fn on_venue(ticker: impl Into<String>, venue: impl Into<String>, kind: VenueKind) -> Self {
+        Self {
+            ticker: ticker.into().to_ascii_uppercase(),
+            class: kind.class(),
+            venue: Some(venue.into().to_ascii_uppercase()),
+        }
     }
 
     pub fn equity(ticker: &str) -> Self {
@@ -134,11 +170,14 @@ impl Security {
 
     /// A HIP-3 perp from its venue key in any case (`XYZ:aapl` is `xyz:AAPL`).
     pub fn perp(key: &str) -> Option<Self> {
-        Some(Self { ticker: perps::normalize(key)?, class: AssetClass::Perp })
+        Some(Self { ticker: perps::normalize(key)?, class: AssetClass::Perp, venue: None })
     }
 
     /// Canonical market key, e.g. `AAPL US Equity`, `BTCUSD Curncy`, `xyz:AAPL`.
     pub fn key(&self) -> String {
+        if let Some(venue) = &self.venue {
+            return format!("{} {venue} {}", self.ticker, self.class.yellow_key().label());
+        }
         match self.class {
             AssetClass::Perp => self.ticker.clone(),
             AssetClass::Equity | AssetClass::Etf => format!("{} US Equity", self.ticker),
@@ -152,6 +191,9 @@ impl Security {
         let (&head, rest) = tokens.split_first()?;
         if let Some(perp) = Self::perp(head) {
             return Some((perp, 1));
+        }
+        if let Some(on_venue) = Self::venue_form(tokens) {
+            return Some((on_venue, 3));
         }
         // `BTC/USD` is a pair; `BRK/B` is a share class.
         let up = head.trim().to_ascii_uppercase();
@@ -184,6 +226,22 @@ impl Security {
         Some((Self::classify(&ticker, key), used))
     }
 
+    /// `TICKER VENUE KEY`: an instrument on an exchange venue, read from three tokens. The venue is a
+    /// word that is neither `US` (the country of equities) nor a key, and the key is `Curncy`,
+    /// `Perp` or `Fut`, so `AAPL US Equity`, `AAPL Perp` (the `PERP` function) and `CL1 FUT` read as
+    /// they always did. Whether the front lists the instrument is a question for the front, not
+    /// for this pure parse.
+    pub fn venue_form(tokens: &[&str]) -> Option<Self> {
+        let [ticker, venue, key, ..] = tokens else {
+            return None;
+        };
+        let kind = VenueKind::parse(key)?;
+        if !looks_like_venue(venue) || !looks_like_venue_symbol(ticker) {
+            return None;
+        }
+        Some(Self::on_venue(ticker.trim(), venue.trim(), kind))
+    }
+
     /// Parse a full key or bare ticker (e.g. persisted settings).
     pub fn parse(input: &str) -> Option<Self> {
         let tokens: Vec<&str> = input.split_whitespace().collect();
@@ -198,7 +256,7 @@ impl Security {
         let class = match key {
             Some(YellowKey::Index) => AssetClass::Index,
             Some(YellowKey::Govt) => AssetClass::Govt,
-            Some(YellowKey::Comdty) => AssetClass::Cmdty,
+            Some(YellowKey::Comdty) | Some(YellowKey::Fut) => AssetClass::Cmdty,
             Some(YellowKey::Curncy) => {
                 if ticker.len() == 6 && is_fiat(&ticker[..3]) && is_fiat(&ticker[3..]) {
                     AssetClass::Fx
@@ -211,6 +269,11 @@ impl Security {
             None => AssetClass::Equity,
         };
         Self::new(ticker, class)
+    }
+
+    /// The label of the key this security lives under (`Curncy`, `Perp`, `Fut`, `Equity`, ...).
+    pub fn yellow_key_label(&self) -> &'static str {
+        self.class.yellow_key().label()
     }
 
     /// Display name from the catalog, if known.
@@ -265,6 +328,58 @@ impl fmt::Display for Security {
     }
 }
 
+/// The kind of exchange instrument a venue-qualified key names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VenueKind {
+    /// `Curncy`: a spot pair.
+    Spot,
+    /// `Perp`: a perpetual swap.
+    Perp,
+    /// `Fut`: a dated future.
+    Fut,
+}
+
+impl VenueKind {
+    /// The key after a venue, in any case: `Curncy` (and its other spellings), `Perp`, `Fut`.
+    pub fn parse(label: &str) -> Option<Self> {
+        let t = label.trim().trim_start_matches('<').trim_end_matches('>').to_ascii_uppercase();
+        match t.as_str() {
+            "PERP" => Some(Self::Perp),
+            "FUT" => Some(Self::Fut),
+            _ => matches!(YellowKey::parse(&t), Some(YellowKey::Curncy)).then_some(Self::Spot),
+        }
+    }
+
+    pub fn class(self) -> AssetClass {
+        match self {
+            Self::Spot => AssetClass::Crypto,
+            Self::Perp => AssetClass::Swap,
+            Self::Fut => AssetClass::Future,
+        }
+    }
+}
+
+/// A venue code: letters and digits, starting with a letter, two to eight of them, and not `US`
+/// (the country of equities) nor a yellow key.
+fn looks_like_venue(s: &str) -> bool {
+    let s = s.trim();
+    (2..=8).contains(&s.len())
+        && s.chars().all(|c| c.is_ascii_alphanumeric())
+        && s.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+        && !s.eq_ignore_ascii_case("US")
+        && YellowKey::parse(s).is_none()
+}
+
+/// An exchange's own symbol: letters, digits and `_`, as `1000PEPEUSDT` and `BTCUSDT_260626` are
+/// (a ticker may start with a digit here, unlike an equity's).
+pub fn looks_like_venue_symbol(s: &str) -> bool {
+    let s = s.trim();
+    !s.is_empty()
+        && s.len() <= 24
+        && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && s.chars().any(|c| c.is_ascii_alphabetic())
+}
+
 pub fn looks_like_ticker(s: &str) -> bool {
     let core = s.trim_start_matches('^');
     !core.is_empty()
@@ -317,10 +432,50 @@ mod tests {
         assert_eq!(Security::resolve_tokens(&t).unwrap().1, 1);
     }
 
+    /// An instrument on a venue reads and writes the same key, whichever way it is typed.
+    #[test]
+    fn instruments_on_a_venue_round_trip() {
+        for key in ["BTCUSDT BFU Perp", "BTCUSDT_260626 BFU Fut", "BTCUSDT BIN Curncy", "1000PEPEUSDT BFU Perp"] {
+            let sec = Security::parse(key).unwrap_or_else(|| panic!("{key}"));
+            assert!(sec.venue.is_some(), "{key}");
+            assert_eq!(sec.key(), key);
+        }
+        let swap = Security::parse("btcusdt bfu perp").unwrap();
+        assert_eq!((swap.class, swap.venue.as_deref()), (AssetClass::Swap, Some("BFU")));
+        let future = Security::parse("BTCUSDT_260626 BFU FUT").unwrap();
+        assert_eq!(future.class, AssetClass::Future);
+        let spot = Security::parse("BTCUSDT BIN <CRNCY>").unwrap();
+        assert_eq!(spot.class, AssetClass::Crypto, "a spot pair on a venue is crypto");
+        assert_eq!(spot.yellow_key_label(), "Curncy");
+        // The same symbol on two venues, or as two kinds, is two securities.
+        assert_ne!(Security::parse("BTCUSDT BFU Perp"), Security::parse("BTCUSDT BIN Curncy"));
+        // Without a venue nothing changed.
+        assert_eq!(Security::parse("AAPL US Equity").unwrap().venue, None);
+        assert_eq!(Security::parse("CL1 FUT").unwrap().class, AssetClass::Cmdty);
+        assert_eq!(Security::parse("BTCUSD Curncy").unwrap().venue, None);
+        // A venue with no key is not an instrument on it.
+        assert_eq!(Security::venue_form(&["BTCUSDT", "BFU"]), None);
+        assert_eq!(Security::venue_form(&["BTCUSDT", "BFU", "Equity"]), None);
+        assert_eq!(Security::venue_form(&["AAPL", "US", "Curncy"]), None, "US is the country, not a venue");
+    }
+
+    /// What was saved before the venue existed still reads, and a security without one writes
+    /// exactly what it always did.
+    #[test]
+    fn a_saved_security_without_a_venue_still_reads() {
+        let old: Security = serde_json::from_str(r#"{"ticker":"AAPL","class":"Equity"}"#).unwrap();
+        assert_eq!(old, Security::new("AAPL", AssetClass::Equity));
+        assert_eq!(serde_json::to_string(&old).unwrap(), r#"{"ticker":"AAPL","class":"Equity"}"#);
+        let on = Security::parse("BTCUSDT BFU Perp").unwrap();
+        let json = serde_json::to_string(&on).unwrap();
+        assert!(json.contains(r#""venue":"BFU""#), "{json}");
+        assert_eq!(serde_json::from_str::<Security>(&json).unwrap(), on);
+    }
+
     #[test]
     fn hip3_perps_are_their_own_instruments() {
         let p = r("xyz:AAPL");
-        assert_eq!(p, Security { ticker: "xyz:AAPL".into(), class: AssetClass::Perp });
+        assert_eq!(p, Security { ticker: "xyz:AAPL".into(), class: AssetClass::Perp, venue: None });
         assert_eq!(r("XYZ:aapl"), p, "any case");
         assert_eq!(p.key(), "xyz:AAPL");
         assert_eq!(r("AAPL"), Security::new("AAPL", AssetClass::Equity), "AAPL stays the listed stock");

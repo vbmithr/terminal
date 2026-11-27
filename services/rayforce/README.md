@@ -14,7 +14,9 @@ types a listing, `TICKER VENUE LABEL` (`BTCUSDT BFU Perp`, label `Curncy` for sp
 for a dated future): Terminal builds it from a listing's fields, looks it up among the front's
 listings to find its venue and symbol, and sends those as the dict. The key itself never goes
 to the front. A listing whose kind has no label (an option, an index, one IH does not know) has
-no key.
+no key. The command line reads the same text: `BTCUSDT BFU Perp`, `BTCUSDT_260626 BFU Fut`,
+`BTCUSDT BIN Curncy` (venue, then the key), and a bare `BTCUSDT` is the front's listing when it
+lists it once, or a question when it lists it on several venues or kinds.
 
 ```lisp
 (front_listings null 5000)    ; the listings: id venue symbol kind base quote margin status live

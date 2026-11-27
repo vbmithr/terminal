@@ -270,11 +270,12 @@ fn parse_function(head: &str, rest: &[&str]) -> Option<Function> {
 pub fn parse(input: &str) -> Option<Command> {
     let tokens: Vec<&str> = input.split_whitespace().filter(|t| !t.eq_ignore_ascii_case("<GO>")).collect();
     let (&head, rest) = tokens.split_first()?;
-    // `<TICKER> <YELLOW KEY>` is always a security, even if the ticker spells a function.
+    // `<TICKER> <YELLOW KEY>` is always a security, even if the ticker spells a function, and so is
+    // `<TICKER> <VENUE> <KEY>`, an instrument on an exchange (`BTCUSDT BFU Perp`).
     let keyed = match rest {
         [k, ..] if YellowKey::parse(k).is_some() => true,
         [us, k, ..] if us.eq_ignore_ascii_case("US") && YellowKey::parse(k).is_some() => true,
-        _ => false,
+        _ => Security::venue_form(&tokens).is_some(),
     };
     if !keyed && let Some(f) = parse_function(head, rest) {
         return Some(Command::Function(f));
@@ -283,6 +284,24 @@ pub fn parse(input: &str) -> Option<Command> {
     match tokens[used..].split_first() {
         None => Some(Command::Symbol(sec.key())),
         Some((&f, args)) => parse_function(f, args).map(|func| Command::SymbolFunction(sec.key(), func)),
+    }
+}
+
+/// The word of a bare one-word input that could name an exchange symbol (`BTCUSDT`,
+/// `1000PEPEUSDT`), upper-cased: not a function, not a catalog listing, and shaped like a venue's
+/// symbol. Whether the front lists it is for the front's own listings to say.
+pub fn bare_exchange_symbol(input: &str) -> Option<String> {
+    let tokens: Vec<&str> = input.split_whitespace().filter(|t| !t.eq_ignore_ascii_case("<GO>")).collect();
+    let [word] = tokens.as_slice() else {
+        return None;
+    };
+    if !tr_core::security::looks_like_venue_symbol(word) {
+        return None;
+    }
+    match parse(word) {
+        Some(Command::Function(_)) => None,
+        Some(Command::Symbol(key)) if tr_core::catalog::by_security(&tr_data::security(&key)).is_some() => None,
+        _ => Some(word.to_ascii_uppercase()),
     }
 }
 
@@ -403,6 +422,50 @@ mod tests {
         assert_eq!(parse("LINE"), Some(Command::Function(Function::ChartType(ChartType::Line))));
         assert_eq!(parse("   "), None);
         assert_eq!(parse("123abc"), None);
+    }
+
+    /// An instrument on an exchange venue is typed `TICKER VENUE KEY`, and the key it makes is the
+    /// text the front's listings give it.
+    #[test]
+    fn a_bare_word_that_could_be_an_exchange_symbol() {
+        assert_eq!(bare_exchange_symbol("btcusdt"), Some("BTCUSDT".into()));
+        assert_eq!(bare_exchange_symbol("BTCUSDT <GO>"), Some("BTCUSDT".into()));
+        assert_eq!(bare_exchange_symbol("1000PEPEUSDT"), Some("1000PEPEUSDT".into()), "no equity ticker starts so");
+        assert_eq!(bare_exchange_symbol("BTCUSDT_260626"), Some("BTCUSDT_260626".into()));
+        // Functions, catalog listings and anything with more than one word are not asked of the front.
+        assert_eq!(bare_exchange_symbol("RSI"), None);
+        assert_eq!(bare_exchange_symbol("5"), None);
+        assert_eq!(bare_exchange_symbol("AAPL"), None, "a catalog listing");
+        assert_eq!(bare_exchange_symbol("BTCUSD"), None, "a catalog listing");
+        assert_eq!(bare_exchange_symbol("BTCUSDT BFU Perp"), None);
+        assert_eq!(bare_exchange_symbol("xyz:AAPL"), None);
+        assert_eq!(bare_exchange_symbol(""), None);
+    }
+
+    #[test]
+    fn instruments_on_a_venue() {
+        let sym = |s: &str| Some(Command::Symbol(s.into()));
+        assert_eq!(parse("BTCUSDT BFU Perp"), sym("BTCUSDT BFU Perp"));
+        assert_eq!(parse("btcusdt bfu perp <GO>"), sym("BTCUSDT BFU Perp"));
+        assert_eq!(parse("BTCUSDT BIN Curncy"), sym("BTCUSDT BIN Curncy"));
+        assert_eq!(parse("BTCUSDT BIN <CRNCY>"), sym("BTCUSDT BIN Curncy"));
+        assert_eq!(parse("BTCUSDT_260626 BFU Fut"), sym("BTCUSDT_260626 BFU Fut"));
+        assert_eq!(parse("1000PEPEUSDT BFU Perp"), sym("1000PEPEUSDT BFU Perp"));
+        // A ticker that spells a function is still a security when it has a venue and a key.
+        assert_eq!(parse("RSI BFU Perp"), sym("RSI BFU Perp"));
+        // A function after the security still applies.
+        assert_eq!(
+            parse("BTCUSDT BFU Perp 5"),
+            Some(Command::SymbolFunction("BTCUSDT BFU Perp".into(), Function::Timeframe(Timeframe::M5)))
+        );
+        // Without a venue nothing changes: `PERP` is a function, `FUT` the commodity key, and `US`
+        // is the country of equities.
+        assert!(matches!(parse("AAPL PERP"), Some(Command::SymbolFunction(_, Function::Perp))));
+        assert_eq!(parse("CL1 FUT"), sym("CL1 Comdty"));
+        assert_eq!(parse("AAPL US Equity"), sym("AAPL US Equity"));
+        // A venue word with no key, or a key that is not one of ours, is no instrument.
+        assert_eq!(parse("BTCUSDT BFU"), None);
+        assert_eq!(parse("BTCUSDT BFU Equity"), None);
     }
 
     #[test]

@@ -735,6 +735,24 @@ impl TerminalApp {
     }
 
     fn execute(&mut self, input: &str) {
+        // A bare word the front lists as a symbol (`BTCUSDT`) is that listing when it is the only
+        // one, and a question when the same symbol is listed on several venues or kinds: nothing
+        // is opened by guessing a venue.
+        if let Some(ticker) = command::bare_exchange_symbol(input) {
+            let keys = self.worker.front_candidates(&ticker);
+            match keys.as_slice() {
+                [] => {}
+                [key] => {
+                    self.cmd_history.push(input.trim().to_string());
+                    self.dispatch(Command::Symbol(key.clone()));
+                    return;
+                }
+                several => {
+                    self.status = format!("{ticker} is listed as {}: type one of them", several.join(", "));
+                    return;
+                }
+            }
+        }
         let Some(cmd) = command::parse(input) else {
             self.status = format!("Unknown command: {input}  (HELP lists functions)");
             return;

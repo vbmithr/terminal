@@ -171,13 +171,39 @@ Checked against IH's real records on the dev host (2026-11-27, 75,151 listings o
 Still open: how the front treats a listing IH does not know (the archive's older dated
 futures): listed with `kind` unknown, or left out.
 
-### Key grammar (proposed)
+### The key grammar, adapted for crypto (decided 2026-11-27)
 
-Terminal's command line reads `TICKER [market] YELLOWKEY`. The market slot is only `US` today;
-generalized to a venue it gives `BTCUSDT BFU Perp` and `XAUUSDT BFU Perp`, and it makes every
-listing typeable (the slash of `BFU/BTCUSDT` reads as a currency pair today, so 28 of the 30
-listings cannot be reached from the command line). A bare ticker keeps its Bloomberg default
-(`AAPL` is `AAPL US Equity`, the share).
+Terminal follows the Bloomberg command shape: a security, optionally a function, then Enter. A
+security is `TICKER [market] KEY`. For crypto the slots become:
+
+| Slot | Bloomberg | Crypto |
+|---|---|---|
+| ticker | the security's symbol | the venue's own symbol (`BTCUSDT`, `BTCUSDT_260626`); `BTC/USDT` still rewrites to `BTCUSDT` |
+| market | a country or pricing source (`US`, `BGN`) | the **venue** (`BFU`, `BFC`, `BIN`, `BINUS`, later `HL`); `US` stays the country of equities |
+| key | the sector (`Equity`, `Curncy`, ...) | `Curncy` for spot, and our own `Perp` and `Fut` (later `Opt`) for derivatives |
+| function | `GP`, `DES`, ... | unchanged |
+
+- **The key names the kind of instrument, not what it tracks.** `XAUUSDT BFU Perp` is a perpetual
+  contract and carries `Perp` though its underlying is a commodity.
+- **A key is a name for a person.** The client builds it from a listing's fields (symbol, venue,
+  kind) and looks it up among the front's listings, which sends back the `{venue symbol}` dict;
+  nothing is parsed out of a symbol, and the key is never sent. `parse(key())` returns the same
+  security, so saved layouts and watchlists reopen on the same listing.
+- **`TICKER VENUE KEY` is only read when the market word is not `US` and the key is `Curncy`,
+  `Perp` or `Fut`.** `AAPL Perp` with no venue stays the `PERP` function (switch to the HIP-3
+  perp), and `CL1 FUT` with no venue stays a commodity. The label `Fut` beside a venue is ours.
+- **No venue typed** (`BTCUSDT`): the front's listings with that ticker are the candidates. One
+  match opens it; several are offered in the dropdown, each with its venue and kind, and the command
+  line asks to pick one. There is no hidden default venue, no order of preference to remember.
+  (A preference order may be added later if asking proves tedious.)
+- **The dropdown** searches `front_listings` (id and base asset) beside the catalog and the
+  providers; it shows a key only for a kind that has a label, and marks a listing that is not live.
+  It shows the venue's code (`BFU`); a friendlier name may be shown beside it, but the typed key
+  keeps the code.
+- **No session.** Crypto trades around the clock, and daily bars roll on UTC midnight.
+- **Hyperliquid fits the same scheme later:** a HIP-3 perp is a perpetual on the `HL` venue
+  (`AAPL HL Perp`), which would retire the special `xyz:AAPL` key and the dedicated asset class.
+  That touches more than a dozen sites, so it comes after this, gradually.
 
 ### Two worked examples
 
@@ -207,9 +233,14 @@ Each phase is shippable and names what it lets us delete.
    The front has no aliases and infers nothing from a symbol. Terminal's client builds the key
    `TICKER VENUE LABEL` from a listing's fields, finds the listing a key names among the
    front's, and sends the dict; `terminal cli listings`, `history` and `describe` work through
-   the whole stack (bars, IH, front). *Left, in Terminal:* the command line and `Security` do
-   not accept a key such as `BTCUSDT BFU Perp` yet (`terminal cli resolve` calls it "not a
-   command"), so no pane can hold one, and the dropdown does not list the front's listings.
+   the whole stack (bars, IH, front).
+   *Terminal half done (2026-11-27):* the command line reads `TICKER VENUE KEY`
+   (`BTCUSDT BFU Perp`, `BTCUSDT_260626 BFU Fut`, `BTCUSDT BIN Curncy`) into a `Security` with a
+   venue; a bare symbol the front lists once opens that listing, and one it lists several times is
+   asked about, never guessed; the dropdown and `terminal cli search` suggest the front's
+   listings first, described in words (`XAU/USDT perpetual · USDT-margined`, `· not live`).
+   *Left:* a friendlier venue name beside its code in the dropdown, and the live feed, which a
+   front-served chart still does not have (phase 4).
 2. **Current bars.** A scheduled append job, spot (BIN) and more symbols, and the gap after
    2026-10-10 closed (it needs the definition-boundary decision: a boundary at
    2026-10-11T17:59:37.8Z falls inside a 1-minute candle and the reconstruction refuses it).
@@ -228,16 +259,14 @@ Each phase is shippable and names what it lets us delete.
 7. **Delete the providers of `tr-data`.** The trait shrinks to a client of the front; sample
    data stays for tests and the explicit demo mode.
 
-### Terminal side of phase 1: the open design question
+### Terminal side of phase 1: how it is built
 
-`Security` is a ticker and an asset class; its key is persisted in layouts and watchlists.
-`AssetClass::Perp` means a Hyperliquid HIP-3 perpetual in more than a dozen places (chart
-switching, panels, provider routing, `is_perp` on `venue:TICKER` strings), so exchange perpetuals
-cannot simply reuse it. Venue-qualified keys such as `BTCUSDT BFU Perp` need either a new asset
-class for front-served instruments, or a venue carried by `Security` itself (an optional field,
-compatible with saved data). The parser must read `TICKER VENUE YELLOWKEY`, and the key must
-round-trip as the alias the front generates. This decides what every saved key looks like, so it
-is taken before it is built.
+`Security` is a ticker, an asset class and now an optional **venue** (serde-defaulted, so every saved
+key and layout still reads). `AssetClass::Perp` stays the Hyperliquid HIP-3 perpetual, unchanged;
+exchange derivatives are two new classes, `Swap` (a perpetual on a venue, key `Perp`) and `Future`
+(a dated future, key `Fut`), and spot crypto on a venue stays `Crypto` under `Curncy`. The two
+perpetuals are separate until Hyperliquid moves to a venue (above). The parser reads
+`TICKER VENUE KEY`, `Security::key()` writes it, and the front's listing key is the same string.
 
 ## Equity data: how it works and what it costs to use
 
@@ -269,9 +298,7 @@ vendor can plug in later.
 
 ## Decisions still open
 
-1. **The key of a listing.** Whether the proposed grammar (`TICKER VENUE YELLOWKEY`, with `Fut`
-   for dated futures) is the one to build. Until it exists, `BTCUSD Curncy` is served by the
-   built-in spot providers, and the BFU perpetuals have no key the command line can type.
+1. ~~The key of a listing~~: decided, see "The key grammar, adapted for crypto" above.
 2. **Non-crypto strategy.** Server-side ingest (which raises the Yahoo licensing question) or
    keeping those adapters in Terminal indefinitely.
 3. **Where the live stack runs.** Phases 3 to 5 need it, and the transient units on the laptop

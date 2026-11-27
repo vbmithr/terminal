@@ -295,6 +295,8 @@ pub fn class_color(c: AssetClass) -> Color32 {
         AssetClass::Govt => Color32::from_rgb(190, 160, 255),
         AssetClass::Cmdty => Color32::from_rgb(230, 200, 90),
         AssetClass::Perp => theme::perp(),
+        // An exchange's derivatives share crypto's colour: they are the same assets, wrapped.
+        AssetClass::Swap | AssetClass::Future => Color32::from_rgb(255, 150, 60),
     }
 }
 
