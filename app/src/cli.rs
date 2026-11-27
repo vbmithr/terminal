@@ -530,7 +530,7 @@ async fn front_quotes(keys: &[String]) -> Result<(Vec<Quote>, Vec<String>, Strin
     };
     let (mut served, mut rest) = (Vec::new(), Vec::new());
     for key in keys {
-        if history.serves_at(key, Timeframe::D1).await {
+        if history.quotes_from_front(key).await {
             served.push(key.clone());
         } else {
             rest.push(key.clone());

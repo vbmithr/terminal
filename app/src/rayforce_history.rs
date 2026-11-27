@@ -74,6 +74,11 @@ pub struct Listing {
     pub status: String,
     /// IH's verdict on whether the listing is live now.
     pub live: bool,
+    /// What the reference-data service says of a listing it describes, empty for the rest: its display name,
+    /// the menu it is in, and the label of its market key (`Govt`, `Index`, `Curncy`, `Cmdty`).
+    pub name: String,
+    pub group: String,
+    pub key: String,
     pub first_bar: Option<i64>,
     pub last_bar: Option<i64>,
 }
@@ -83,13 +88,15 @@ impl Listing {
         ListingRef { venue: self.venue.clone(), symbol: self.symbol.clone() }
     }
 
-    /// How a person types the listing, and what a chart's market key is: `TICKER VENUE LABEL`
-    /// with the label of its kind (`Curncy` for spot, `Perp`, `Fut`). A yield is the catalog's own
-    /// Treasury key, `US10Y Govt`, with no venue: a rate has one source here. A kind without a
-    /// label (an option, an index, one the front does not know) has no key.
+    /// How a person types the listing, and what a chart's market key is: `TICKER KEY` when the reference-data
+    /// service gives the listing its key, else `TICKER VENUE LABEL` with the label of its kind (`Curncy` for
+    /// spot, `Perp`, `Fut`). A kind without a label (an option, an index, one the front does not know) has
+    /// no key.
     pub fn alias(&self) -> Option<String> {
-        if self.kind == "yield" {
-            return Some(format!("{} Govt", self.symbol.to_ascii_uppercase()));
+        // A listing the reference-data service describes says its own key label: the market key the catalog
+        // already uses, with no venue (`US10Y Govt`, `SPX Index`, `EURUSD Curncy`).
+        if !self.key.is_empty() {
+            return Some(format!("{} {}", self.symbol.to_ascii_uppercase(), self.key));
         }
         let label = match self.kind.as_str() {
             "spot" => "Curncy",
@@ -105,25 +112,34 @@ impl Listing {
 impl Listing {
     /// The dropdown's row for the listing, under `key`: what it is, in words, beside its venue.
     fn hit(&self, key: String) -> SearchHit {
-        let kind = match self.kind.as_str() {
-            "spot" => "spot",
-            "perp" => "perpetual",
-            "future" => "future",
-            "yield" => "yield",
-            other => other,
+        let mut name = if self.name.is_empty() {
+            let kind = match self.kind.as_str() {
+                "spot" => "spot",
+                "perp" => "perpetual",
+                "future" => "future",
+                other => other,
+            };
+            let pair = if self.base.is_empty() { self.symbol.clone() } else { format!("{}/{}", self.base, self.quote) };
+            let mut name = format!("{pair} {kind}");
+            if !self.margin.is_empty() {
+                name.push_str(&format!(" · {}-margined", self.margin));
+            }
+            name
+        } else {
+            self.name.clone()
         };
-        let pair = if self.base.is_empty() { self.symbol.clone() } else { format!("{}/{}", self.base, self.quote) };
-        let mut name = format!("{pair} {kind}");
-        if !self.margin.is_empty() {
-            name.push_str(&format!(" · {}-margined", self.margin));
-        }
         if !self.live {
             name.push_str(" · not live");
         }
-        let class = match self.kind.as_str() {
-            "perp" => AssetClass::Swap,
-            "future" => AssetClass::Future,
-            "yield" => AssetClass::Govt,
+        // The class follows the market key the service gave, else the kind.
+        let class = match (self.key.as_str(), self.kind.as_str()) {
+            ("Govt", _) => AssetClass::Govt,
+            ("Index", _) => AssetClass::Index,
+            ("Curncy", _) if !self.name.is_empty() => AssetClass::Fx,
+            ("Cmdty", _) => AssetClass::Cmdty,
+            ("Equity", _) => AssetClass::Equity,
+            (_, "perp") => AssetClass::Swap,
+            (_, "future") => AssetClass::Future,
             _ => AssetClass::Crypto,
         };
         SearchHit { key, name, class, exchange: Some(self.venue.clone()) }
@@ -152,6 +168,9 @@ pub struct Served {
     keys: HashMap<String, ListingRef>,
     /// Each key's kind, as the front qualifies it: what a listing can be asked at depends on it.
     kinds: HashMap<String, String>,
+    /// The keys of the listings the reference-data service describes: their loaders are daily so far, so
+    /// an intraday chart of one is not the front's.
+    daily: std::collections::HashSet<String>,
     rows: Vec<Listing>,
 }
 
@@ -159,7 +178,8 @@ impl Served {
     fn from_rows(rows: Vec<Listing>) -> Self {
         let keys = rows.iter().filter_map(|row| row.alias().map(|alias| (alias, row.reference()))).collect();
         let kinds = rows.iter().filter_map(|row| row.alias().map(|alias| (alias, row.kind.clone()))).collect();
-        Self { keys, kinds, rows }
+        let daily = rows.iter().filter(|row| !row.key.is_empty()).filter_map(Listing::alias).collect();
+        Self { keys, kinds, daily, rows }
     }
 
     /// The keys of the listings whose own symbol is `ticker`, in any case, sorted.
@@ -170,7 +190,7 @@ impl Served {
         keys
     }
 
-    /// Suggestions for what is typed: listings whose id, key or base asset contains `query`, live
+    /// Suggestions for what is typed: listings whose id, key, base asset or name contains `query`, live
     /// ones first, at most `limit`. Only a kind that has a key is offered.
     fn hits(&self, query: &str, limit: usize) -> Vec<SearchHit> {
         let q = query.trim().to_ascii_uppercase();
@@ -185,6 +205,7 @@ impl Served {
                 row.id.to_ascii_uppercase().contains(&q)
                     || alias.to_ascii_uppercase().contains(&q)
                     || row.base.to_ascii_uppercase().contains(&q)
+                    || row.name.to_ascii_uppercase().contains(&q)
             })
             .collect();
         rows.sort_by(|a, b| b.0.live.cmp(&a.0.live).then_with(|| a.1.cmp(&b.1)));
@@ -289,11 +310,20 @@ impl History {
         self.resolve(key).await.is_some()
     }
 
-    /// Whether the front serves `key` at timeframe `tf`. It stores daily bars for a yield, so an
-    /// intraday chart of one is not its to answer: that is the kind's own property, from the front.
+    /// Whether the front serves `key` at timeframe `tf`. What the reference-data service describes has daily
+    /// bars in the front and no intraday ones yet, so an intraday chart of it is not the front's: that is the
+    /// listing's own `key` field from the front, not a rule on the symbol.
     pub async fn serves_at(&self, key: &str, tf: Timeframe) -> bool {
         let Some(served) = self.served().await else { return false };
-        served.keys.contains_key(key) && !(tf.is_intraday() && served.kinds.get(key).is_some_and(|kind| kind == "yield"))
+        served.keys.contains_key(key) && !(tf.is_intraday() && served.daily.contains(key))
+    }
+
+    /// Whether the front is the source of the quote of `key`: the Treasury yields, which are published once
+    /// a day, so the last close is the quote. Everything else's quote is live (a provider's) until the front
+    /// has a live feed: a daily close shown as the price all day would be a stale one.
+    pub async fn quotes_from_front(&self, key: &str) -> bool {
+        let Some(served) = self.served().await else { return false };
+        served.kinds.get(key).is_some_and(|kind| kind == "yield")
     }
 
     /// The newest `limit` closes of each listing at `tf`, in the order asked, in one call.
@@ -482,6 +512,17 @@ fn decode_listings(table: &Value) -> anyhow::Result<Vec<Listing>> {
     };
     let (venues, symbols, kinds) = (text("venue")?, text("symbol")?, text("kind")?);
     let (bases, quotes, margins, statuses) = (text("base")?, text("quote")?, text("margin")?, text("status")?);
+    let optional = |name: &str| -> anyhow::Result<Vec<String>> {
+        match table.column(name)? {
+            Some(cells) => {
+                let cells = texts(cells, name)?;
+                anyhow::ensure!(cells.len() == rows, "Rayforce listings: columns differ in length");
+                Ok(cells)
+            }
+            None => Ok(vec![String::new(); rows]),
+        }
+    };
+    let (names, groups, keys) = (optional("name")?, optional("group")?, optional("key")?);
     let live = match column(table, "live")? {
         Value::Bools(cells) if cells.len() == rows => cells.clone(),
         other => anyhow::bail!("Rayforce live column is a {} of the wrong shape, not booleans", other.kind()),
@@ -500,6 +541,9 @@ fn decode_listings(table: &Value) -> anyhow::Result<Vec<Listing>> {
             margin: margins[i].clone(),
             status: statuses[i].clone(),
             live: live[i],
+            name: names[i].clone(),
+            group: groups[i].clone(),
+            key: keys[i].clone(),
             first_bar: first[i],
             last_bar: last[i],
         })
@@ -716,6 +760,10 @@ mod tests {
         margin: &'static str,
         status: &'static str,
         live: bool,
+        /// What the reference-data service adds for a listing it describes (empty for the rest).
+        name: &'static str,
+        group: &'static str,
+        key: &'static str,
     }
 
     /// The qualified columns of a `front_listings` reply for these listings.
@@ -731,6 +779,9 @@ mod tests {
             ("margin", names(|r| r.margin)),
             ("status", names(|r| r.status)),
             ("live", Value::Bools(rows.iter().map(|r| r.live).collect())),
+            ("name", Value::Strs(rows.iter().map(|r| r.name.to_string()).collect())),
+            ("group", names(|r| r.group)),
+            ("key", names(|r| r.key)),
         ]
     }
 
@@ -746,7 +797,20 @@ mod tests {
         status: &'static str,
         live: bool,
     ) -> Q {
-        Q { id, venue, symbol, kind, base, quote, margin, status, live }
+        Q { id, venue, symbol, kind, base, quote, margin, status, live, name: "", group: "", key: "" }
+    }
+
+    /// A listing the reference-data service describes: its key label, display name and group.
+    fn qk(
+        id: &'static str,
+        venue: &'static str,
+        symbol: &'static str,
+        kind: &'static str,
+        key: &'static str,
+        name: &'static str,
+        group: &'static str,
+    ) -> Q {
+        Q { name, group, key, ..q(id, venue, symbol, kind, "", "", "", "active", true) }
     }
 
     /// A `front_listings` reply: a BFU perpetual, a spot listing, and one the front's IH does not
@@ -1100,49 +1164,96 @@ mod tests {
         assert_eq!(decode_closes(&empty, &refs).expect("empty").len(), 3);
     }
 
-    /// A yield is the front's at every timeframe it stores, daily and wider: not intraday, which is
-    /// another source's. A perpetual is the front's at every timeframe.
+    /// What the reference-data service describes (a yield, an index, a future, FX) has daily bars in the front
+    /// and no intraday ones yet, so its intraday charts are not the front's; a perpetual is the front's at
+    /// every timeframe. Only a yield's quote is the front's: its last close is the quote, where the rest's is
+    /// live.
     #[tokio::test]
-    async fn a_yield_is_not_the_fronts_intraday() {
+    async fn what_the_reference_data_describes_is_not_the_fronts_intraday() {
         let table = Value::table(qualified(&[
             q("BFU/BTCUSDT", "BFU", "BTCUSDT", "perp", "BTC", "USDT", "USDT", "active", true),
-            q("UST/US10Y", "UST", "US10Y", "yield", "", "", "", "active", true),
+            qk("UST/US10Y", "UST", "US10Y", "yield", "Govt", "US Treasury 10 Year", "Rates"),
+            qk("YH/SPX", "YH", "SPX", "index", "Index", "S&P 500 Index", "Americas"),
+            qk("YH/EURUSD", "YH", "EURUSD", "spot", "Curncy", "Euro / US Dollar", "Fx"),
+            qk("YH/CL1", "YH", "CL1", "continuous", "Cmdty", "WTI Crude Oil Future", "Commodities"),
         ]))
         .expect("listings table");
         let (port, server) = serve_one(table);
         let history = History::at(&format!("127.0.0.1:{port}")).expect("address");
-        assert!(history.serves_at("US10Y Govt", Timeframe::D1).await);
-        assert!(history.serves_at("US10Y Govt", Timeframe::W1).await);
-        assert!(!history.serves_at("US10Y Govt", Timeframe::M5).await, "no intraday bars for a yield");
+        for key in ["US10Y Govt", "SPX Index", "EURUSD Curncy", "CL1 Cmdty"] {
+            assert!(history.serves_at(key, Timeframe::D1).await, "{key} at D1");
+            assert!(history.serves_at(key, Timeframe::W1).await, "{key} at W1");
+            assert!(!history.serves_at(key, Timeframe::M5).await, "no intraday bars for {key}");
+        }
         assert!(history.serves_at("BTCUSDT BFU Perp", Timeframe::M5).await);
         assert!(!history.serves_at("US2Y Govt", Timeframe::D1).await, "not listed");
+        assert!(history.quotes_from_front("US10Y Govt").await);
+        for key in ["SPX Index", "EURUSD Curncy", "CL1 Cmdty", "BTCUSDT BFU Perp", "US2Y Govt"] {
+            assert!(!history.quotes_from_front(key).await, "the quote of {key} is not the front's");
+        }
         server.join().expect("server");
     }
 
-    /// A Treasury yield the front lists is the catalog's own key (`US10Y Govt`), so a chart of it is
-    /// served by the front, and the dropdown describes it as a Govt row.
+    /// A listing the reference-data service describes is named by its own key label, with no venue (the
+    /// catalog's keys: US10Y Govt, SPX Index, EURUSD Curncy, CL1 Cmdty), shown by the name it gives and
+    /// classed by the key; the crypto listings, which have none, keep the venue and the kind.
     #[test]
-    fn a_yield_is_the_catalogs_govt_key() {
-        let row = Listing {
-            id: "UST/US10Y".into(),
-            venue: "UST".into(),
-            symbol: "US10Y".into(),
-            kind: "yield".into(),
+    fn a_described_listing_is_named_by_its_own_key() {
+        let row = |venue: &str, symbol: &str, kind: &str, key: &str, name: &str| Listing {
+            id: format!("{venue}/{symbol}"),
+            venue: venue.into(),
+            symbol: symbol.into(),
+            kind: kind.into(),
             base: String::new(),
             quote: String::new(),
             margin: String::new(),
             status: "active".into(),
             live: true,
+            name: name.into(),
+            group: "g".into(),
+            key: key.into(),
             first_bar: Some(631_238_400),
             last_bar: Some(1_795_000_000),
         };
-        assert_eq!(row.alias().as_deref(), Some("US10Y Govt"));
-        let served = Served::from_rows(vec![row.clone()]);
-        assert_eq!(served.keys.get("US10Y Govt"), Some(&row.reference()), "the key finds the {{UST US10Y}} dict");
-        let hits = served.hits("us10", 8);
-        assert_eq!(hits.len(), 1);
-        assert_eq!((hits[0].key.as_str(), hits[0].name.as_str()), ("US10Y Govt", "US10Y yield"));
-        assert_eq!((hits[0].class, hits[0].exchange.as_deref()), (AssetClass::Govt, Some("UST")));
+        let rows = vec![
+            row("UST", "US10Y", "yield", "Govt", "US Treasury 10 Year"),
+            row("YH", "SPX", "index", "Index", "S&P 500 Index"),
+            row("YH", "EURUSD", "spot", "Curncy", "Euro / US Dollar"),
+            row("YH", "CL1", "continuous", "Cmdty", "WTI Crude Oil Future"),
+            row("BIN", "BTCUSDT", "spot", "", ""),
+        ];
+        let served = Served::from_rows(rows.clone());
+        let aliases: Vec<Option<String>> = rows.iter().map(Listing::alias).collect();
+        assert_eq!(
+            aliases,
+            ["US10Y Govt", "SPX Index", "EURUSD Curncy", "CL1 Cmdty", "BTCUSDT BIN Curncy"].map(|k| Some(k.to_string())),
+            "the crypto spot keeps its venue"
+        );
+        assert_eq!(served.keys.get("US10Y Govt"), Some(&rows[0].reference()), "the key finds the {{UST US10Y}} dict");
+        let hit = |query: &str| served.hits(query, 8).into_iter().next().expect("a hit");
+        let (us, spx, eur, cl, btc) = (hit("us10"), hit("s&p"), hit("euro"), hit("wti"), hit("btcusdt"));
+        assert_eq!((us.key.as_str(), us.name.as_str(), us.class), ("US10Y Govt", "US Treasury 10 Year", AssetClass::Govt));
+        assert_eq!((spx.key.as_str(), spx.class), ("SPX Index", AssetClass::Index));
+        assert_eq!((eur.key.as_str(), eur.class), ("EURUSD Curncy", AssetClass::Fx));
+        assert_eq!((cl.key.as_str(), cl.class), ("CL1 Cmdty", AssetClass::Cmdty));
+        assert_eq!((btc.key.as_str(), btc.class), ("BTCUSDT BIN Curncy", AssetClass::Crypto), "no key: the kind decides");
+        assert_eq!(us.exchange.as_deref(), Some("UST"));
+    }
+
+    /// A front that predates the name, group and key columns still lists: they are optional, and the
+    /// listings are named as before.
+    #[test]
+    fn a_front_without_the_description_columns_still_lists() {
+        let table = Value::table(
+            qualified(&[q("BFU/BTCUSDT", "BFU", "BTCUSDT", "perp", "BTC", "USDT", "USDT", "active", true)])
+                .into_iter()
+                .filter(|(name, _)| !matches!(*name, "name" | "group" | "key"))
+                .collect::<Vec<_>>(),
+        )
+        .expect("table");
+        let rows = decode_listings(&table).expect("decoded");
+        assert_eq!((rows[0].name.as_str(), rows[0].key.as_str()), ("", ""));
+        assert_eq!(rows[0].alias().as_deref(), Some("BTCUSDT BFU Perp"));
     }
 
     /// A bare symbol is the listings that carry it: one opens, several are asked about, and a
@@ -1223,6 +1334,9 @@ mod tests {
             margin: String::new(),
             status: "active".into(),
             live: true,
+            name: String::new(),
+            group: String::new(),
+            key: String::new(),
             first_bar: None,
             last_bar: None,
         };
@@ -1256,6 +1370,9 @@ mod tests {
                     margin: "USDT".into(),
                     status: "active".into(),
                     live: true,
+                    name: String::new(),
+                    group: String::new(),
+                    key: String::new(),
                     first_bar: Some(946_684_800),
                     last_bar: Some(1_789_732_800),
                 },
@@ -1269,6 +1386,9 @@ mod tests {
                     margin: String::new(),
                     status: "unknown".into(),
                     live: false,
+                    name: String::new(),
+                    group: String::new(),
+                    key: String::new(),
                     first_bar: None,
                     last_bar: Some(1_789_732_860)
                 },

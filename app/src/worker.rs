@@ -295,7 +295,7 @@ impl Shared {
         if let Some(history) = &self.rayforce {
             let (mut fronts, mut rest) = (Vec::new(), Vec::new());
             for symbol in symbols {
-                if history.serves_at(symbol, Timeframe::D1).await {
+                if history.quotes_from_front(symbol).await {
                     fronts.push(symbol.clone());
                 } else {
                     rest.push(symbol.clone());
