@@ -17,7 +17,7 @@ mod workspace;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use crate::input::{self, ActionRoute, ChartKey, Keyboard, Plain, Press};
+use crate::input::{self, ActionRoute, ChartKey, Focus, Keyboard, Plain, Press};
 use egui::{Color32, Event, Key, Rect, Ui, UiBuilder, pos2, vec2};
 use serde::{Deserialize, Serialize};
 use tr_chart::drawings::Tool;
@@ -444,6 +444,9 @@ pub struct TerminalApp {
     /// last one typed is the only one that goes ahead.
     /// A command waiting for the sources to vouch for its symbol, with where it is to open.
     pending_nav: Option<(String, Command, OpenIn)>,
+    /// Tab presses taken out of the window's events before egui could use them to walk widgets,
+    /// waiting for this frame's hotkeys.
+    taken_presses: Vec<Press>,
     /// Pointer picks in the command line's dropdown, decided outside the dropdown's own widgets:
     /// a click takes the text field's focus, which is what draws the rows, as it completes.
     dropdown_pick: dropdown::DropdownPick,
@@ -621,6 +624,7 @@ impl TerminalApp {
             search_pending: None,
             suggestion: None,
             pending_nav: None,
+            taken_presses: Vec::new(),
             dropdown_pick: Default::default(),
             verified: HashSet::new(),
             cmd: String::new(),
@@ -1168,11 +1172,45 @@ impl TerminalApp {
         if self.palette.open {
             return Keyboard::Palette;
         }
-        match ctx.memory(|m| m.focused()) {
-            None => Keyboard::Panes,
-            Some(id) if id == egui::Id::new("command-line") => Keyboard::CommandLine,
-            Some(_) => Keyboard::Field,
+        match self.focus_kind(ctx) {
+            Focus::Nothing => Keyboard::Panes,
+            Focus::CommandLineEmpty | Focus::CommandLineText => Keyboard::CommandLine,
+            Focus::TextField => Keyboard::Field,
         }
+    }
+
+    /// What holds the keyboard. A widget that is no text field (a button egui moved the focus to
+    /// while walking widgets) holds nothing the app must stay out of the way of.
+    fn focus_kind(&self, ctx: &egui::Context) -> Focus {
+        match ctx.memory(|m| m.focused()) {
+            None => Focus::Nothing,
+            Some(id) if id == egui::Id::new("command-line") => {
+                if self.cmd.is_empty() {
+                    Focus::CommandLineEmpty
+                } else {
+                    Focus::CommandLineText
+                }
+            }
+            Some(id) if egui::TextEdit::load_state(ctx, id).is_some() => Focus::TextField,
+            Some(_) => Focus::Nothing,
+        }
+    }
+
+    /// Before the frame: take Tab and Shift+Tab out of the window's events when the app owns them
+    /// (see [`input::take_tab_presses`]), and give the keyboard back from a widget egui walked onto
+    /// that is no text field, so that state cannot outlast the press that made it.
+    fn take_tab(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        let focus = self.focus_kind(ctx);
+        let has_tab = raw.events.iter().any(|e| matches!(e, Event::Key { key: Key::Tab, .. }));
+        if !has_tab || !focus.app_owns_tab() {
+            return;
+        }
+        if let Some(id) = ctx.memory(|m| m.focused())
+            && id != egui::Id::new("command-line")
+        {
+            ctx.memory_mut(|m| m.surrender_focus(id));
+        }
+        self.taken_presses.extend(input::take_tab_presses(&mut raw.events));
     }
 
     fn input_context(&self, keyboard: Keyboard) -> input::Context {
@@ -1197,7 +1235,8 @@ impl TerminalApp {
     /// One frame of keys. What each press does is decided by [`input`], which touches no window;
     /// this builds what it needs to know, and carries out what it says.
     fn hotkeys(&mut self, ctx: &egui::Context) {
-        let presses = Self::key_presses(ctx);
+        let mut presses = std::mem::take(&mut self.taken_presses);
+        presses.extend(Self::key_presses(ctx));
         let keyboard = self.keyboard(ctx);
         if keyboard == Keyboard::Capturing {
             self.capture_binding(ctx, presses.first().copied());
@@ -1492,6 +1531,10 @@ fn native_chrome(_frame: &eframe::Frame) -> Option<tr_macos::Chrome> {
 }
 
 impl eframe::App for TerminalApp {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        self.take_tab(ctx, raw_input);
+    }
+
     fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
         if self.vibrancy { [0.0; 4] } else { visuals.window_fill.to_normalized_gamma_f32() }
     }
@@ -1844,6 +1887,88 @@ mod tests {
         frame(&mut app, vec![tab(true)], false);
         frame(&mut app, vec![tab(false)], false);
         assert_eq!(app.focus, before, "Tab belongs to the text being typed");
+    }
+
+    /// The window as it really is for Tab: egui moves the keyboard into the first widget it finds
+    /// (a search box in a pane, before the command line in widget order) every time nothing has
+    /// the focus, so the app takes Tab first. Tab keeps moving between panes however it was left.
+    #[test]
+    fn tab_stays_the_apps_when_egui_would_walk_widgets() {
+        let mut app = test_app();
+        let ctx = egui::Context::default();
+        let (mut search, mut line) = (String::new(), String::new());
+        let (search_id, line_id) = (egui::Id::new("pane-search"), egui::Id::new("command-line"));
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let mut frame = |app: &mut TerminalApp, events: Vec<Event>, focus: Option<egui::Id>| {
+            let mut raw = egui::RawInput { events, screen_rect: Some(screen), ..Default::default() };
+            eframe::App::raw_input_hook(app, &ctx, &mut raw);
+            let mut out = ctx.run_ui(raw, |ui| {
+                app.hotkeys(ui.ctx());
+                // In widget order: a pane's search box, a button, then the command line.
+                let a = egui::TextEdit::singleline(&mut search).id(search_id).show(ui).response;
+                let b = ui.button("a button");
+                let c = egui::TextEdit::singleline(&mut line).id(line_id).lock_focus(true).show(ui).response;
+                match focus {
+                    Some(id) if id == search_id => a.request_focus(),
+                    Some(id) if id == line_id => c.request_focus(),
+                    Some(_) => b.request_focus(),
+                    None => {}
+                }
+            });
+            out.textures_delta.clear();
+            ctx.memory(|m| m.focused())
+        };
+        let tab = |shift: bool| {
+            let m = if shift { Modifiers::SHIFT } else { Modifiers::NONE };
+            [
+                Event::Key { key: Key::Tab, physical_key: Some(Key::Tab), pressed: true, repeat: false, modifiers: m },
+                Event::Key { key: Key::Tab, physical_key: Some(Key::Tab), pressed: false, repeat: false, modifiers: m },
+            ]
+        };
+        let order = app.dock.panes();
+        frame(&mut app, vec![], None);
+        frame(&mut app, vec![], None);
+        assert_eq!(ctx.memory(|m| m.focused()), None, "nothing has the keyboard");
+
+        // Nothing focused: every Tab moves a pane, and egui never gets to walk into the widgets.
+        app.focus = order[0];
+        for n in 1..=6 {
+            let focused = frame(&mut app, tab(false).into(), None);
+            assert_eq!(app.focus, order[n % order.len()], "tab {n}");
+            assert_eq!(focused, None, "egui did not take the keyboard into a widget (tab {n})");
+        }
+        // The other way too.
+        let before = app.focus;
+        let focused = frame(&mut app, tab(true).into(), None);
+        assert_ne!(app.focus, before);
+        assert_eq!(focused, None);
+
+        // A widget egui had walked onto that is no text field: Tab gives the keyboard back and moves.
+        let button = egui::Id::new("a button");
+        frame(&mut app, vec![], Some(button));
+        let before = app.focus;
+        frame(&mut app, tab(false).into(), None);
+        assert_ne!(app.focus, before, "a stray focus on a button does not stop Tab");
+
+        // The command line, empty and focused: Tab moves a pane.
+        frame(&mut app, vec![], Some(line_id));
+        let before = app.focus;
+        frame(&mut app, tab(false).into(), None);
+        assert_ne!(app.focus, before);
+
+        // A text field being edited keeps Tab, as in any form, and the panes stay put.
+        frame(&mut app, vec![], Some(search_id));
+        assert_eq!(ctx.memory(|m| m.focused()), Some(search_id));
+        let before = app.focus;
+        frame(&mut app, tab(false).into(), None);
+        assert_eq!(app.focus, before, "Tab belongs to the field");
+
+        // The command line with text keeps Tab for completion.
+        frame(&mut app, vec![], Some(line_id));
+        app.cmd = "AAP".into();
+        let before = app.focus;
+        frame(&mut app, tab(false).into(), None);
+        assert_eq!(app.focus, before, "Tab completes the line");
     }
 
     /// Tab visits every pane, not only the one showing in each group: the hidden tabs too, group by

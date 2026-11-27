@@ -7,6 +7,32 @@
 //! the keyboard ([`Context`]) and a press ([`Press`]), it says what the press does. It touches no
 //! window, so the whole table is tested with plain values.
 //!
+//! # Living with egui's own keyboard navigation
+//!
+//! egui keeps one "focused widget" and moves it with keys, for forms and accessibility. It does so
+//! at the very start of each frame, before the app's code runs, and only for keys pressed alone:
+//!
+//! | Key (no Ctrl, Alt or Cmd) | What egui does with it |
+//! |---|---|
+//! | Tab, Shift+Tab | moves the focus to the next or previous widget |
+//! | Arrow keys | moves the focus to the nearest widget in that direction |
+//! | Escape | drops the focus |
+//!
+//! unless the focused widget claims the key (a text field claims the arrows, and Tab when asked to
+//! lock focus). There is no switch to turn this off. The terms of the peace:
+//!
+//! 1. **Navigation of our own uses chords.** Anything with Ctrl, Alt or Cmd is invisible to egui's
+//!    navigation, so Ctrl+PageUp/PageDown, Ctrl+Alt+Arrows and Alt+Left/Right never clash with it.
+//! 2. **A plain key we want is taken before egui sees it,** through eframe's `raw_input_hook`
+//!    ([`take_tab_presses`]), and only when no text field is being edited: in a form Tab stays
+//!    the form's, and in the command line with text it completes. Today Tab is the one such key.
+//! 3. **Nothing in the app depends on egui's idea of focus** except through [`Focus`]: a widget
+//!    egui walked onto that is no text field counts as nothing, and gives the keyboard back.
+//! 4. **Escape and the arrows are egui's whenever a widget holds the focus;** the app uses them
+//!    (clearing a stray command line, panning a chart) only when none does.
+//!
+//! A new plain key is a new clause here, with a row in the tests below; a new chord needs none.
+//!
 //! A frame asks twice. [`route_action`] first, for every press: is it a hotkey that runs, or the
 //! palette's toggle? Then, once any typed text has been taken in, [`route_plain`]: does it clear a
 //! stray command line, or drive the focused chart?
@@ -75,6 +101,47 @@ pub enum ChartKey {
     DeleteSelected,
     Pan(f64),
     Zoom(f64),
+}
+
+/// Take the Tab and Shift+Tab key events out of `events`, and say which were presses. egui uses Tab
+/// for its own widget navigation, at the very start of a frame and before the app sees the key; left
+/// to it, Tab moves the keyboard into whatever widget comes first (a search box in a pane), and from
+/// then on every Tab walks widgets and never reaches the app. The app owns Tab (it moves between
+/// panes), so it takes the events first. A chord with Ctrl, Alt or Cmd is not Tab's.
+pub fn take_tab_presses(events: &mut Vec<egui::Event>) -> Vec<Press> {
+    let mut presses = Vec::new();
+    events.retain(|e| match e {
+        egui::Event::Key { key: Key::Tab, pressed, repeat, modifiers, .. }
+            if !(modifiers.command || modifiers.ctrl || modifiers.alt) =>
+        {
+            if *pressed && !*repeat {
+                presses.push(Press { key: Key::Tab, mods: *modifiers });
+            }
+            false
+        }
+        _ => true,
+    });
+    presses
+}
+
+/// What holds the keyboard, as far as Tab is concerned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Focus {
+    /// Nothing, or a widget that is not a text field: Tab is the app's.
+    Nothing,
+    /// The command line, empty: Tab is the app's (it moves between panes).
+    CommandLineEmpty,
+    /// The command line with text: Tab completes it. Left to the line.
+    CommandLineText,
+    /// Another text field: Tab is the field's, as in any form.
+    TextField,
+}
+
+impl Focus {
+    /// Whether the app takes Tab from egui.
+    pub fn app_owns_tab(self) -> bool {
+        matches!(self, Focus::Nothing | Focus::CommandLineEmpty)
+    }
 }
 
 /// Keys that also produce text (a bare or shifted letter, digit or symbol).
@@ -279,6 +346,48 @@ mod tests {
         assert_eq!(route_plain(press(Key::ArrowLeft, NO), &cx(Keyboard::Capturing, false, true)), Plain::None);
         // An unrelated key does nothing.
         assert_eq!(route_plain(press(Key::A, NO), &chart), Plain::None);
+    }
+
+    fn key_event(key: Key, pressed: bool, repeat: bool, mods: Modifiers) -> egui::Event {
+        egui::Event::Key { key, physical_key: Some(key), pressed, repeat, modifiers: mods }
+    }
+
+    #[test]
+    fn the_app_takes_tab_out_of_the_events_before_egui_navigates_with_it() {
+        let mut events = vec![
+            key_event(Key::A, true, false, NO),
+            key_event(Key::Tab, true, false, NO),
+            key_event(Key::Tab, false, false, NO),
+            key_event(Key::Tab, true, false, Modifiers::SHIFT),
+            key_event(Key::Tab, true, true, NO),
+            key_event(Key::Tab, true, false, Modifiers::ALT),
+            key_event(Key::Tab, true, false, Modifiers::COMMAND),
+            egui::Event::Text("x".into()),
+        ];
+        let taken = take_tab_presses(&mut events);
+        assert_eq!(
+            taken,
+            vec![press(Key::Tab, NO), press(Key::Tab, Modifiers::SHIFT)],
+            "the presses, not the releases or repeats"
+        );
+        // Every plain Tab event is gone; a chorded Tab (Ctrl or Alt) is not Tab's and stays, as do other keys.
+        let tabs_left: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                egui::Event::Key { key: Key::Tab, modifiers, .. } => Some(*modifiers),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(tabs_left, vec![Modifiers::ALT, Modifiers::COMMAND]);
+        assert_eq!(events.len(), 4, "the A, the Text and the two chorded Tabs");
+    }
+
+    #[test]
+    fn the_app_owns_tab_unless_a_text_field_is_being_edited() {
+        assert!(Focus::Nothing.app_owns_tab());
+        assert!(Focus::CommandLineEmpty.app_owns_tab());
+        assert!(!Focus::CommandLineText.app_owns_tab(), "Tab completes the line");
+        assert!(!Focus::TextField.app_owns_tab(), "Tab moves between the fields of a form");
     }
 
     #[test]
