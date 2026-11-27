@@ -128,6 +128,9 @@ struct Row {
     venue: String,
     symbol: String,
     alias: String,
+    /// What the reference-data service describes has daily bars in the front and no intraday ones yet: an
+    /// intraday chart of it is not the front's (the app decides the same, from the listing's key).
+    daily_only: bool,
     first_bar: Option<i64>,
     last_bar: Option<i64>,
 }
@@ -182,6 +185,7 @@ async fn front_view() -> FrontView {
                         venue: l.venue,
                         symbol: l.symbol,
                         alias,
+                        daily_only: !l.key.is_empty(),
                         first_bar: l.first_bar,
                         last_bar: l.last_bar,
                     }
@@ -462,15 +466,17 @@ fn parse_timeframe(text: &str) -> Result<Timeframe> {
 /// (`chart_key`); the front serves it when it gives a listing that alias. A front listing typed
 /// as its display id is looked up in the front's rows for its venue and symbol (nothing is split),
 /// so the front can be exercised for listings the command line cannot reach.
-fn route_for(front: &FrontView, input: &str, chart_key: &str) -> Route {
+fn route_for(front: &FrontView, input: &str, chart_key: &str, tf: Timeframe) -> Route {
     let FrontView::Up { rows, .. } = front else {
         return Route::Provider;
     };
-    if rows.iter().any(|r| !r.alias.is_empty() && r.alias == chart_key) {
+    // A listing the front has daily bars of only is not the front's at an intraday timeframe.
+    let serves = |r: &&Row| !r.alias.is_empty() && !(tf.is_intraday() && r.daily_only);
+    if rows.iter().filter(serves).any(|r| r.alias == chart_key) {
         return Route::Alias(chart_key.to_string());
     }
     let input = input.trim();
-    if let Some(row) = rows.iter().find(|r| !r.alias.is_empty() && r.alias == input) {
+    if let Some(row) = rows.iter().filter(serves).find(|r| r.alias == input) {
         return Route::Alias(row.alias.clone());
     }
     match rows.iter().find(|r| r.id == input) {
@@ -483,7 +489,7 @@ async fn history(args: &[String]) -> Result<String> {
     let a = parse_history_args(args)?;
     let front = front_view().await;
     let chart_key = tr_data::security(&a.key).key();
-    let route = route_for(&front, &a.key, &chart_key);
+    let route = route_for(&front, &a.key, &chart_key, a.tf);
     let address = front_address(&front);
     let (source, key, bars) = match &route {
         Route::Alias(alias) => {
@@ -696,6 +702,29 @@ fn number(x: f64) -> String {
 #[cfg(test)]
 mod tests {
 
+    /// A listing the front has daily bars of only is the front's at daily and wider timeframes and the
+    /// provider's at intraday ones, as in the app; one with intraday bars is the front's at every one.
+    #[test]
+    fn a_daily_only_listing_is_the_provider_s_intraday() {
+        let front = FrontView::Up {
+            address: "127.0.0.1:5017".into(),
+            rows: vec![
+                Row { daily_only: true, ..row("YH/SPX", "SPX Index") },
+                row("BFU/BTCUSDT", "BTCUSDT BFU Perp"),
+            ],
+        };
+        for tf in [Timeframe::D1, Timeframe::W1] {
+            assert_eq!(route_for(&front, "SPX Index", "SPX Index", tf), Route::Alias("SPX Index".into()), "{tf:?}");
+        }
+        assert_eq!(route_for(&front, "SPX Index", "SPX Index", Timeframe::M5), Route::Provider);
+        assert_eq!(route_for(&front, "SPX Index", "SPX Index", Timeframe::H1), Route::Provider);
+        assert_eq!(
+            route_for(&front, "BTCUSDT BFU Perp", "BTCUSDT BFU Perp", Timeframe::M5),
+            Route::Alias("BTCUSDT BFU Perp".into()),
+            "intraday bars are the front's for crypto"
+        );
+    }
+
     fn words(args: &[&str]) -> Vec<String> {
         args.iter().map(|a| a.to_string()).collect()
     }
@@ -767,6 +796,7 @@ mod tests {
             venue: venue.into(),
             symbol: symbol.into(),
             alias: alias.into(),
+            daily_only: false,
             first_bar: None,
             last_bar: None,
         }
@@ -834,19 +864,19 @@ mod tests {
     fn a_history_request_goes_where_the_chart_would_send_it() {
         let front = up(&[("BFU/BTCUSDT", "BTCUSDT BFU Perp"), ("BFU/DOGEUSDT", "")]);
         // The chart's key is an alias the front gives a listing: by alias.
-        assert_eq!(route_for(&front, "BTCUSDT BFU Perp", "BTCUSDT BFU Perp"), Route::Alias("BTCUSDT BFU Perp".into()));
+        assert_eq!(route_for(&front, "BTCUSDT BFU Perp", "BTCUSDT BFU Perp", Timeframe::D1), Route::Alias("BTCUSDT BFU Perp".into()));
         // A listing typed as its display id: looked up in the rows for its venue and symbol.
         assert_eq!(
-            route_for(&front, "BFU/DOGEUSDT", "BFUDOGEUSDT US Equity"),
+            route_for(&front, "BFU/DOGEUSDT", "BFUDOGEUSDT US Equity", Timeframe::D1),
             Route::Listing { venue: "BFU".into(), symbol: "DOGEUSDT".into() }
         );
         // An id is never taken apart: a string that is no row's id or alias goes to the providers.
-        assert_eq!(route_for(&front, "BFU/NOPE", "BFUNOPE US Equity"), Route::Provider);
-        assert_eq!(route_for(&front, "AAPL", "AAPL US Equity"), Route::Provider);
+        assert_eq!(route_for(&front, "BFU/NOPE", "BFUNOPE US Equity", Timeframe::D1), Route::Provider);
+        assert_eq!(route_for(&front, "AAPL", "AAPL US Equity", Timeframe::D1), Route::Provider);
         // Without a front there is only the providers.
-        assert_eq!(route_for(&FrontView::NotConfigured, "BFU/DOGEUSDT", "x"), Route::Provider);
+        assert_eq!(route_for(&FrontView::NotConfigured, "BFU/DOGEUSDT", "x", Timeframe::D1), Route::Provider);
         let down = FrontView::Down { address: "a:1".into(), error: "refused".into() };
-        assert_eq!(route_for(&down, "BTCUSDT BFU Perp", "BTCUSDT BFU Perp"), Route::Provider);
+        assert_eq!(route_for(&down, "BTCUSDT BFU Perp", "BTCUSDT BFU Perp", Timeframe::D1), Route::Provider);
     }
 
     #[test]

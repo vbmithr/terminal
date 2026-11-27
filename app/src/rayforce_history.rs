@@ -75,7 +75,7 @@ pub struct Listing {
     /// IH's verdict on whether the listing is live now.
     pub live: bool,
     /// What the reference-data service says of a listing it describes, empty for the rest: its display name,
-    /// the menu it is in, and the label of its market key (`Govt`, `Index`, `Curncy`, `Cmdty`).
+    /// the menu it is in, and the label of its market key (`Govt`, `Index`, `Curncy`, `Comdty`).
     pub name: String,
     pub group: String,
     pub key: String,
@@ -136,7 +136,7 @@ impl Listing {
             ("Govt", _) => AssetClass::Govt,
             ("Index", _) => AssetClass::Index,
             ("Curncy", _) if !self.name.is_empty() => AssetClass::Fx,
-            ("Cmdty", _) => AssetClass::Cmdty,
+            ("Comdty", _) => AssetClass::Cmdty,
             ("Equity", _) => AssetClass::Equity,
             (_, "perp") => AssetClass::Swap,
             (_, "future") => AssetClass::Future,
@@ -1175,12 +1175,12 @@ mod tests {
             qk("UST/US10Y", "UST", "US10Y", "yield", "Govt", "US Treasury 10 Year", "Rates"),
             qk("YH/SPX", "YH", "SPX", "index", "Index", "S&P 500 Index", "Americas"),
             qk("YH/EURUSD", "YH", "EURUSD", "spot", "Curncy", "Euro / US Dollar", "Fx"),
-            qk("YH/CL1", "YH", "CL1", "continuous", "Cmdty", "WTI Crude Oil Future", "Commodities"),
+            qk("YH/CL1", "YH", "CL1", "continuous", "Comdty", "WTI Crude Oil Future", "Commodities"),
         ]))
         .expect("listings table");
         let (port, server) = serve_one(table);
         let history = History::at(&format!("127.0.0.1:{port}")).expect("address");
-        for key in ["US10Y Govt", "SPX Index", "EURUSD Curncy", "CL1 Cmdty"] {
+        for key in ["US10Y Govt", "SPX Index", "EURUSD Curncy", "CL1 Comdty"] {
             assert!(history.serves_at(key, Timeframe::D1).await, "{key} at D1");
             assert!(history.serves_at(key, Timeframe::W1).await, "{key} at W1");
             assert!(!history.serves_at(key, Timeframe::M5).await, "no intraday bars for {key}");
@@ -1188,14 +1188,14 @@ mod tests {
         assert!(history.serves_at("BTCUSDT BFU Perp", Timeframe::M5).await);
         assert!(!history.serves_at("US2Y Govt", Timeframe::D1).await, "not listed");
         assert!(history.quotes_from_front("US10Y Govt").await);
-        for key in ["SPX Index", "EURUSD Curncy", "CL1 Cmdty", "BTCUSDT BFU Perp", "US2Y Govt"] {
+        for key in ["SPX Index", "EURUSD Curncy", "CL1 Comdty", "BTCUSDT BFU Perp", "US2Y Govt"] {
             assert!(!history.quotes_from_front(key).await, "the quote of {key} is not the front's");
         }
         server.join().expect("server");
     }
 
     /// A listing the reference-data service describes is named by its own key label, with no venue (the
-    /// catalog's keys: US10Y Govt, SPX Index, EURUSD Curncy, CL1 Cmdty), shown by the name it gives and
+    /// catalog's keys: US10Y Govt, SPX Index, EURUSD Curncy, CL1 Comdty), shown by the name it gives and
     /// classed by the key; the crypto listings, which have none, keep the venue and the kind.
     #[test]
     fn a_described_listing_is_named_by_its_own_key() {
@@ -1219,14 +1219,14 @@ mod tests {
             row("UST", "US10Y", "yield", "Govt", "US Treasury 10 Year"),
             row("YH", "SPX", "index", "Index", "S&P 500 Index"),
             row("YH", "EURUSD", "spot", "Curncy", "Euro / US Dollar"),
-            row("YH", "CL1", "continuous", "Cmdty", "WTI Crude Oil Future"),
+            row("YH", "CL1", "continuous", "Comdty", "WTI Crude Oil Future"),
             row("BIN", "BTCUSDT", "spot", "", ""),
         ];
         let served = Served::from_rows(rows.clone());
         let aliases: Vec<Option<String>> = rows.iter().map(Listing::alias).collect();
         assert_eq!(
             aliases,
-            ["US10Y Govt", "SPX Index", "EURUSD Curncy", "CL1 Cmdty", "BTCUSDT BIN Curncy"].map(|k| Some(k.to_string())),
+            ["US10Y Govt", "SPX Index", "EURUSD Curncy", "CL1 Comdty", "BTCUSDT BIN Curncy"].map(|k| Some(k.to_string())),
             "the crypto spot keeps its venue"
         );
         assert_eq!(served.keys.get("US10Y Govt"), Some(&rows[0].reference()), "the key finds the {{UST US10Y}} dict");
@@ -1235,7 +1235,7 @@ mod tests {
         assert_eq!((us.key.as_str(), us.name.as_str(), us.class), ("US10Y Govt", "US Treasury 10 Year", AssetClass::Govt));
         assert_eq!((spx.key.as_str(), spx.class), ("SPX Index", AssetClass::Index));
         assert_eq!((eur.key.as_str(), eur.class), ("EURUSD Curncy", AssetClass::Fx));
-        assert_eq!((cl.key.as_str(), cl.class), ("CL1 Cmdty", AssetClass::Cmdty));
+        assert_eq!((cl.key.as_str(), cl.class), ("CL1 Comdty", AssetClass::Cmdty));
         assert_eq!((btc.key.as_str(), btc.class), ("BTCUSDT BIN Curncy", AssetClass::Crypto), "no key: the kind decides");
         assert_eq!(us.exchange.as_deref(), Some("UST"));
     }
