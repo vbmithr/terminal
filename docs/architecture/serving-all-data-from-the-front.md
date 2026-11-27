@@ -273,15 +273,22 @@ Each phase is shippable and names what it lets us delete.
    *Decided 2026-11-27:* personal use of the data is fine for now (so Yahoo's daily bars are
    acceptable), and loaders run as systemd user timers on the laptop. Loaders are written in
    Python (standard library only), not in Rust; the writer is the Rayfall one crypto uses.
-   *First slice done (2026-11-27, dm `24dbb1e98`, `37f7cafde`, `c01b5d2b2`):* the bars service
-   reloads its databases with `bars_reload`, with no restart; `ocaml/src/rftp/loaders/` holds the
-   loader contract (`fetch.py --out bars.csv --listings listings.csv`) and `run.sh`, which appends
-   through `append.rfl` and reloads; `ust` loads Treasury.gov's daily par yields 1990 to today (96,717
-   bars, venue `UST`, `US1M` ... `US30Y`, open = high = low = close = the yield). What a symbol is
-   comes from a `listings.csv` the loader writes beside its data, served as `bars_listings`, so the
-   front says `kind yield`, live, without reading the symbol; IH's answer wins for any venue it
-   covers. Terminal: a `yield` listing is the catalog's own `US10Y Govt` key, so `terminal cli
-   history "US10Y Govt"` reports the front as its source.
+   *First slice done (2026-11-27, dm `24dbb1e98`, `37f7cafde`, `8ae7a989b`):* the bars service reloads
+   its databases with `bars_reload`, with no restart; `ocaml/src/rftp/loaders/` holds the loader contract
+   (`fetch.py --out bars.csv`) and `run.sh`, which appends through `append.rfl` and reloads; `ust` loads
+   Treasury.gov's daily par yields 1990 to today (96,717 bars, venue `UST`, `US1M` ... `US30Y`, open = high
+   = low = close = the yield). What a symbol IS comes from the **reference-data service**
+   (`rfl/refdata.rfl`, decided 2026-11-28): a directory of `<VENUE>.csv` files (`refdata/ust.csv`), IH's
+   listing columns plus `name`, `group`, `key` and the vendor's own `source_symbol`, served as
+   `refdata_listings` (IH's table, so IH could replace or feed it later) and `refdata_catalog`. The front
+   reads it like IH (IH wins for the venues it covers; the last answer is kept if it goes away), and a
+   loader takes its symbols and their vendor names from the same file, so the two cannot drift. The earlier
+   per-loader `listings.csv` and the bars service's `bars_listings` are gone. Terminal: a `yield` listing is
+   the catalog's own `US10Y Govt` key, so `terminal cli history "US10Y Govt"` reports the front as its source.
+   *Next, on the same service:* the universe grows (FX, indices, commodities, ETFs, stocks, from the symbols
+   Terminal's catalog holds today), `front_listings` carries `name`, `group` and `key`, and Terminal's catalog
+   shrinks to nothing as it takes them from the front; with the front listing every class, the dropdown's
+   Yahoo search can go.
    *Treasury slice finished (2026-11-27, dm `168365ae7`):* `front_closes refs resolution limit` answers
    the newest closes of many listings in one table; Terminal makes its Govt quotes (last close, the
    one before it, the last eight closes) and the yield curve (the tenors' daily closes grouped by
