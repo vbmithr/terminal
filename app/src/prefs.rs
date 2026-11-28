@@ -677,6 +677,11 @@ pub struct DataPrefs {
     /// exist and what they cover come from it. None keeps the built-in providers.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rayforce: Option<String>,
+    /// Whether the front's bars of a stock or ETF are adjusted for splits and dividends. The front serves the
+    /// price as it traded (`close`) and the adjusted close (`adj_close`); false, the default, charts the first.
+    /// An adjusted bar's open, high and low are scaled by the same factor as its close, so a candle keeps its shape.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub adjusted: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -854,6 +859,8 @@ mod tests {
     #[test]
     fn the_data_endpoint_survives_a_save() {
         assert_eq!(Prefs::default().data.rayforce, None);
+        assert!(!Prefs::default().data.adjusted && !toml::to_string_pretty(&Prefs::default()).unwrap().contains("adjusted"));
+        assert!(toml::from_str::<Prefs>("[data]\nadjusted = true\n").unwrap().data.adjusted);
         assert!(!toml::to_string_pretty(&Prefs::default()).unwrap().contains("rayforce"));
         let p: Prefs = toml::from_str("[data]\nrayforce = \"127.0.0.1:5017\"\n").unwrap();
         assert_eq!(p.data.rayforce.as_deref(), Some("127.0.0.1:5017"));

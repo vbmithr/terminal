@@ -511,28 +511,34 @@ async fn history(args: &[String]) -> Result<String> {
 }
 
 /// The quotes of `keys`: the ones the Rayforce front serves from it, the rest from the provider
-/// (no sample fallback), as the watchlist asks. Each answer says its source.
+/// (no sample fallback), as the watchlist asks. Each answer says its source. A stock the front cannot
+/// quote (it is away, does not hold the symbol, or has no trade) falls back to the provider, as in the
+/// app, and the front's failure is said first; a Treasury yield has no provider, so it says that no source
+/// answered.
 async fn quotes(args: &[String]) -> Result<String> {
     if args.is_empty() {
         return Err(Usage("quotes needs market keys".into()).into());
     }
     let keys: Vec<String> = args.iter().map(|a| tr_data::security(a).key()).collect();
-    let (front, rest, address) = front_quotes(&keys).await?;
+    let (front, rest, address, note) = front_quotes(&keys).await?;
     let mut sections = vec![(format!("rayforce front {address}"), front)];
     if !rest.is_empty() {
         let provider = tr_data::from_env_strict()?;
         let from_provider = tr_data::MarketData::quotes(provider.as_ref(), &rest).await?;
         sections.push((format!("provider {} (no sample fallback)", provider.name()), from_provider));
     }
-    Ok(quotes_report(&keys, &sections))
+    let mut out = note.map(|note| format!("{note}\n")).unwrap_or_default();
+    out.push_str(&quotes_report(&keys, &sections));
+    Ok(out)
 }
 
-/// The quotes the front serves, the keys it does not, and its address; nothing served when no front is
+/// The quotes the front serves, the keys that go to the provider (those it does not serve, and the stocks it
+/// could not quote), its address, and what it said when it failed; nothing served when no front is
 /// configured, or when the build has no client.
 #[cfg(feature = "rayforce-history")]
-async fn front_quotes(keys: &[String]) -> Result<(Vec<Quote>, Vec<String>, String)> {
+async fn front_quotes(keys: &[String]) -> Result<(Vec<Quote>, Vec<String>, String, Option<String>)> {
     let Some(history) = crate::rayforce_history::History::configured()? else {
-        return Ok((Vec::new(), keys.to_vec(), String::new()));
+        return Ok((Vec::new(), keys.to_vec(), String::new(), None));
     };
     let (mut served, mut rest) = (Vec::new(), Vec::new());
     for key in keys {
@@ -542,13 +548,25 @@ async fn front_quotes(keys: &[String]) -> Result<(Vec<Quote>, Vec<String>, Strin
             rest.push(key.clone());
         }
     }
-    let quotes = if served.is_empty() { Vec::new() } else { history.quotes(&served).await? };
-    Ok((quotes, rest, history.address()))
+    let (quotes, note) = if served.is_empty() {
+        (Vec::new(), None)
+    } else {
+        match history.quotes(&served).await {
+            Ok(quoted) => (quoted.quotes, quoted.failed.map(|failed| format!("front quotes: {failed}"))),
+            Err(e) => (Vec::new(), Some(format!("front quotes: {e:#}"))),
+        }
+    };
+    for key in &served {
+        if !quotes.iter().any(|q| &q.symbol == key) && history.quote_has_fallback(key).await {
+            rest.push(key.clone());
+        }
+    }
+    Ok((quotes, rest, history.address(), note))
 }
 
 #[cfg(not(feature = "rayforce-history"))]
-async fn front_quotes(keys: &[String]) -> Result<(Vec<Quote>, Vec<String>, String)> {
-    Ok((Vec::new(), keys.to_vec(), String::new()))
+async fn front_quotes(keys: &[String]) -> Result<(Vec<Quote>, Vec<String>, String, Option<String>)> {
+    Ok((Vec::new(), keys.to_vec(), String::new(), None))
 }
 
 /// One line per key asked, in the order asked, under the source that answered it; a key no source

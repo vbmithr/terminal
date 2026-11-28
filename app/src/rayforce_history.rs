@@ -137,7 +137,8 @@ impl Listing {
             ("Index", _) => AssetClass::Index,
             ("Curncy", _) if !self.name.is_empty() => AssetClass::Fx,
             ("Comdty", _) => AssetClass::Cmdty,
-            ("Equity", _) => AssetClass::Equity,
+            ("Equity" | "US Equity", "etf") => AssetClass::Etf,
+            ("Equity" | "US Equity", _) => AssetClass::Equity,
             (_, "perp") => AssetClass::Swap,
             (_, "future") => AssetClass::Future,
             _ => AssetClass::Crypto,
@@ -257,6 +258,8 @@ pub struct History {
     port: u16,
     /// What the front served when last asked, and when.
     served: Mutex<Option<(Instant, Arc<Served>)>>,
+    /// Whether a bar's prices are its adjusted ones (`data.adjusted`), where the front has an adjusted close.
+    adjusted: bool,
 }
 
 impl History {
@@ -264,8 +267,9 @@ impl History {
     /// front (the built-in providers then serve every chart).
     pub fn configured() -> anyhow::Result<Option<Self>> {
         let path = crate::worker::config_dir().join("prefs.toml");
-        match crate::prefs::Prefs::load(&path).data.rayforce {
-            Some(address) => Self::at(&address).map(Some),
+        let data = crate::prefs::Prefs::load(&path).data;
+        match data.rayforce {
+            Some(address) => Self::at(&address).map(|history| Some(Self { adjusted: data.adjusted, ..history })),
             None => Ok(None),
         }
     }
@@ -279,7 +283,7 @@ impl History {
             .filter(|port| *port != 0)
             .with_context(|| format!("data.rayforce {address:?} has no valid port"))?;
         anyhow::ensure!(!host.trim().is_empty(), "data.rayforce {address:?} has no host");
-        Ok(Self { host: host.to_string(), port, served: Mutex::new(None) })
+        Ok(Self { host: host.to_string(), port, served: Mutex::new(None), adjusted: false })
     }
 
     /// Whether the front served `key` when last asked: the cached answer, never a request, for
@@ -318,12 +322,20 @@ impl History {
         served.keys.contains_key(key) && !(tf.is_intraday() && served.daily.contains(key))
     }
 
-    /// Whether the front is the source of the quote of `key`: the Treasury yields, which are published once
-    /// a day, so the last close is the quote. Everything else's quote is live (a provider's) until the front
-    /// has a live feed: a daily close shown as the price all day would be a stale one.
+    /// Whether the front is the source of the quote of `key`: a Treasury yield, which is published once a day,
+    /// so the last close is the quote, and an ETF or a stock, whose quote is live, from the front's quotes
+    /// service (`front_quotes`). The quote of everything else is a provider's. The kind is the listing's own,
+    /// as the front qualifies it, not a rule on the symbol.
     pub async fn quotes_from_front(&self, key: &str) -> bool {
         let Some(served) = self.served().await else { return false };
-        served.kinds.get(key).is_some_and(|kind| kind == "yield")
+        served.kinds.get(key).is_some_and(|kind| kind == "yield" || is_live_kind(kind))
+    }
+
+    /// Whether the quote of `key` has a provider to fall back on when the front cannot give it: a stock's has, a
+    /// yield's has none (the providers have no Treasury source).
+    pub async fn quote_has_fallback(&self, key: &str) -> bool {
+        let Some(served) = self.served().await else { return false };
+        served.kinds.get(key).is_some_and(|kind| is_live_kind(kind))
     }
 
     /// The newest `limit` closes of each listing at `tf`, in the order asked, in one call.
@@ -337,15 +349,57 @@ impl History {
             .context("Rayforce closes task")?
     }
 
-    /// Quotes for the market keys the front serves, one call; a key it does not serve is left out,
-    /// and so is one it holds no bars for.
-    pub async fn quotes(&self, keys: &[String]) -> anyhow::Result<Vec<Quote>> {
-        let Some(served) = self.served().await else { return Ok(Vec::new()) };
+    /// Quotes for the market keys the front serves; a key it does not serve is left out, and so is one it holds
+    /// no quote for. A yield's is its newest daily close (one call, `front_closes`); an ETF's or a stock's is
+    /// live (`front_quotes`, the last trade against the previous session's close), with the daily closes only for
+    /// the sparkline, which is left empty when they cannot be had. The quotes come in the order asked.
+    pub async fn quotes(&self, keys: &[String]) -> anyhow::Result<Quoted> {
+        let Some(served) = self.served().await else { return Ok(Quoted::default()) };
         let asked: Vec<(&String, ListingRef)> =
             keys.iter().filter_map(|key| served.keys.get(key).map(|listing| (key, listing.clone()))).collect();
-        let closes =
-            self.closes(asked.iter().map(|(_, listing)| listing.clone()).collect(), Timeframe::D1, QUOTE_CLOSES).await?;
-        Ok(asked.iter().zip(&closes).filter_map(|((key, _), closes)| quote_of(key, closes)).collect())
+        let (live, daily): (Vec<_>, Vec<_>) = asked
+            .into_iter()
+            .partition(|(key, _)| served.kinds.get(*key).is_some_and(|kind| is_live_kind(kind)));
+        let mut quotes: Vec<Quote> = Vec::new();
+        let mut failed = None;
+        if !daily.is_empty() {
+            let closes = self
+                .closes(daily.iter().map(|(_, listing)| listing.clone()).collect(), Timeframe::D1, QUOTE_CLOSES)
+                .await?;
+            quotes.extend(daily.iter().zip(&closes).filter_map(|((key, _), closes)| quote_of(key, closes)));
+        }
+        if !live.is_empty() {
+            let refs: Vec<ListingRef> = live.iter().map(|(_, listing)| listing.clone()).collect();
+            let (host, port, asked_refs) = (self.host.clone(), self.port, refs.clone());
+            // The live quotes need the quotes service, which a yield's quote does not: its failure is reported beside
+            // the quotes that could be had, not instead of them.
+            let rows = match tokio::task::spawn_blocking(move || live_quotes(&host, port, &asked_refs))
+                .await
+                .context("Rayforce quotes task")?
+            {
+                Ok(rows) => rows,
+                Err(e) => {
+                    failed = Some(format!("{e:#}"));
+                    Vec::new()
+                }
+            };
+            let closes = if rows.is_empty() {
+                Vec::new()
+            } else {
+                self.closes(refs, Timeframe::D1, QUOTE_CLOSES).await.unwrap_or_default()
+            };
+            for (key, listing) in &live {
+                let Some(row) = rows.iter().find(|row| &row.listing == listing) else { continue };
+                let spark = closes
+                    .iter()
+                    .find(|c| &c.listing == listing)
+                    .map(|c| c.points.iter().rev().take(8).rev().map(|&(_, close)| close).collect())
+                    .unwrap_or_default();
+                quotes.push(Quote { symbol: (*key).clone(), last: row.last, prev_close: row.prev_close, ts: row.ts, spark });
+            }
+        }
+        quotes.sort_by_key(|quote| keys.iter().position(|key| *key == quote.symbol).unwrap_or(usize::MAX));
+        Ok(Quoted { quotes, failed })
     }
 
     /// The Treasury curve from the front: the tenors of the catalog's curve that it lists, their daily
@@ -411,9 +465,9 @@ impl History {
         end: Option<i64>,
         limit: usize,
     ) -> anyhow::Result<Vec<Bar>> {
-        let (host, port, listing) = (self.host.clone(), self.port, listing.clone());
+        let (host, port, listing, adjusted) = (self.host.clone(), self.port, listing.clone(), self.adjusted);
         // The client is blocking, so it runs on the blocking pool rather than on an async worker.
-        tokio::task::spawn_blocking(move || request(&host, port, &listing, tf, end, limit))
+        tokio::task::spawn_blocking(move || request(&host, port, &listing, tf, end, limit, adjusted))
             .await
             .context("Rayforce history task")?
     }
@@ -453,6 +507,15 @@ fn quoted(name: &str) -> Value {
     Value::List(vec![Value::Sym(Sym::intern("quote")), Value::Sym(Sym::intern(name))])
 }
 
+/// A reply that is an error value (the front raised one: an upstream is away, a request was refused) is an error
+/// that carries the front's own message, not a table to be read.
+fn answered(response: Value) -> anyhow::Result<Value> {
+    match response {
+        Value::Error { code, message } => anyhow::bail!("the front answered {code}: {message}"),
+        other => Ok(other),
+    }
+}
+
 fn connect(host: &str, port: u16) -> anyhow::Result<Conn> {
     Conn::connect_with(host, port, &ConnectOptions { timeout: TIMEOUT, ..ConnectOptions::default() })
         .context("Rayforce connect")
@@ -470,6 +533,7 @@ fn request(
     tf: Timeframe,
     end: Option<i64>,
     limit: usize,
+    adjusted: bool,
 ) -> anyhow::Result<Vec<Bar>> {
     let end = match end {
         Some(ts) => {
@@ -489,16 +553,18 @@ fn request(
         end,
         Value::I64(i64::try_from(limit.clamp(1, 5000)).expect("clamped to 5000")),
     ]);
-    let response = connect(host, port)?
-        .send_sync_timeout(&request, TIMEOUT)
-        .with_context(|| format!("Rayforce history for {}", listing.label()))?;
-    decode(&response)
+    let response = answered(
+        connect(host, port)?
+            .send_sync_timeout(&request, TIMEOUT)
+            .with_context(|| format!("Rayforce history for {}", listing.label()))?,
+    )?;
+    decode(&response, adjusted)
 }
 
 /// `front_listings` for every listing it has.
 fn listing_rows(host: &str, port: u16) -> anyhow::Result<Vec<Listing>> {
     let request = Value::List(vec![Value::Sym(Sym::intern("front_listings")), Value::Null, Value::I64(LISTINGS_LIMIT)]);
-    let response = connect(host, port)?.send_sync_timeout(&request, TIMEOUT).context("Rayforce listings")?;
+    let response = answered(connect(host, port)?.send_sync_timeout(&request, TIMEOUT).context("Rayforce listings")?)?;
     decode_listings(&response)
 }
 
@@ -558,7 +624,7 @@ fn closes(host: &str, port: u16, refs: &[ListingRef], tf: Timeframe, limit: usiz
         resolution(tf),
         Value::I64(i64::try_from(limit.clamp(1, 5000)).expect("clamped to 5000")),
     ]);
-    let response = connect(host, port)?.send_sync_timeout(&request, TIMEOUT).context("Rayforce closes")?;
+    let response = answered(connect(host, port)?.send_sync_timeout(&request, TIMEOUT).context("Rayforce closes")?)?;
     decode_closes(&response, refs)
 }
 
@@ -590,10 +656,73 @@ fn decode_closes(table: &Value, refs: &[ListingRef]) -> anyhow::Result<Vec<Close
     Ok(out)
 }
 
+/// What `History::quotes` could get: the quotes, and the front's message when the live part (the stocks') failed.
+/// A yield's quote does not need the quotes service, so its failure does not take the yields' quotes with it.
+#[derive(Debug, Default)]
+pub struct Quoted {
+    pub quotes: Vec<Quote>,
+    pub failed: Option<String>,
+}
+
+/// The kinds whose quote is live from the front: an ETF or a stock, as the reference-data service names them.
+fn is_live_kind(kind: &str) -> bool {
+    matches!(kind, "equity" | "etf")
+}
+
+/// One listing's live quote: the last trade, the previous session's close, and when the last trade was.
+#[derive(Debug, Clone, PartialEq)]
+struct LiveRow {
+    listing: ListingRef,
+    last: f64,
+    prev_close: f64,
+    /// Unix seconds, the trade's time at the venue.
+    ts: i64,
+}
+
+/// One `front_quotes` request: the live quote of each listing the front holds one for.
+fn live_quotes(host: &str, port: u16, refs: &[ListingRef]) -> anyhow::Result<Vec<LiveRow>> {
+    let request = Value::List(vec![
+        Value::Sym(Sym::intern("front_quotes")),
+        Value::List(refs.iter().map(ListingRef::value).collect()),
+    ]);
+    let response = answered(connect(host, port)?.send_sync_timeout(&request, TIMEOUT).context("Rayforce quotes")?)?;
+    decode_live(&response, refs)
+}
+
+/// The rows of a `front_quotes` table. A listing with no row has no quote; a row with no last trade (null) or no
+/// trade time is left out, as nothing can be said of it; a null previous close is the last itself (no change),
+/// as for a quote of one close. A row of a listing that was not asked for is an error.
+fn decode_live(table: &Value, refs: &[ListingRef]) -> anyhow::Result<Vec<LiveRow>> {
+    let venues = texts(column(table, "venue")?, "venue")?;
+    let symbols = texts(column(table, "symbol")?, "symbol")?;
+    let last = floats(table, "last")?;
+    let prev = floats(table, "prev_close")?;
+    let ts = timestamps(table, "last_ts")?;
+    anyhow::ensure!(
+        venues.len() == symbols.len() && venues.len() == last.len() && venues.len() == prev.len() && venues.len() == ts.len(),
+        "Rayforce quotes: columns differ in length"
+    );
+    let mut out = Vec::new();
+    for row in 0..venues.len() {
+        let listing = refs
+            .iter()
+            .find(|l| l.venue == venues[row] && l.symbol == symbols[row])
+            .with_context(|| format!("Rayforce quote for {}/{}, which was not asked for", venues[row], symbols[row]))?;
+        if !last[row].is_finite() || ts[row] == i64::MIN {
+            continue;
+        }
+        let seconds =
+            temporal::to_unix_seconds(ts[row]).map_err(|error| anyhow::anyhow!("invalid Rayforce quote timestamp: {error}"))?;
+        let prev_close = if prev[row].is_finite() { prev[row] } else { last[row] };
+        out.push(LiveRow { listing: listing.clone(), last: last[row], prev_close, ts: seconds });
+    }
+    Ok(out)
+}
+
 /// `front_describe`.
 fn describe(host: &str, port: u16) -> anyhow::Result<Describe> {
     let request = Value::List(vec![Value::Sym(Sym::intern("front_describe"))]);
-    let response = connect(host, port)?.send_sync_timeout(&request, TIMEOUT).context("Rayforce describe")?;
+    let response = answered(connect(host, port)?.send_sync_timeout(&request, TIMEOUT).context("Rayforce describe")?)?;
     decode_describe(&response)
 }
 
@@ -651,8 +780,12 @@ fn optional_seconds(table: &Value, name: &str, rows: usize) -> anyhow::Result<Ve
         .collect()
 }
 
-fn decode(response: &Value) -> anyhow::Result<Vec<Bar>> {
+/// The bars of a reply. With `adjusted`, and an `adj_close` column (the front has one for stocks and ETFs), a bar's
+/// close is its adjusted close and its open, high and low are scaled by the same factor (adjusted over unadjusted
+/// close), the volume staying the unadjusted one.
+fn decode(response: &Value, adjusted: bool) -> anyhow::Result<Vec<Bar>> {
     let bars = dict_get(response, "bars")?;
+    let adj_close = if adjusted { bars.column("adj_close")?.map(|_| floats(bars, "adj_close")).transpose()? } else { None };
     let ts = timestamps(bars, "ts")?;
     let columns = PRICE_COLUMNS.map(|name| floats(bars, name)).into_iter().collect::<anyhow::Result<Vec<_>>>()?;
     anyhow::ensure!(columns.iter().all(|column| column.len() == ts.len()), "invalid Rayforce bar columns");
@@ -664,12 +797,19 @@ fn decode(response: &Value) -> anyhow::Result<Vec<Bar>> {
         );
         let ts = temporal::to_unix_seconds(nanos)
             .map_err(|error| anyhow::anyhow!("invalid Rayforce bar timestamp: {error}"))?;
+        let factor = match &adj_close {
+            Some(adj) => {
+                anyhow::ensure!(adj.len() == columns[0].len() && adj[row].is_finite(), "invalid Rayforce adjusted close");
+                if columns[3][row] > 0.0 { adj[row] / columns[3][row] } else { 1.0 }
+            }
+            None => 1.0,
+        };
         out.push(Bar {
             ts,
-            open: columns[0][row],
-            high: columns[1][row],
-            low: columns[2][row],
-            close: columns[3][row],
+            open: columns[0][row] * factor,
+            high: columns[1][row] * factor,
+            low: columns[2][row] * factor,
+            close: columns[3][row] * factor,
             volume: columns[4][row],
         });
     }
@@ -932,7 +1072,7 @@ mod tests {
         assert_eq!(rows[0].id, "BFU/BTCUSDT");
         assert_eq!((rows[0].kind.as_str(), rows[0].margin.as_str(), rows[0].live), ("perp", "USDT", true));
         assert_eq!((rows[1].kind.as_str(), rows[1].margin.as_str()), ("spot", ""));
-        let bars = request("127.0.0.1", port, &btc(), Timeframe::H1, None, 500).expect("fetch by listing");
+        let bars = request("127.0.0.1", port, &btc(), Timeframe::H1, None, 500, false).expect("fetch by listing");
         assert_eq!(bars.len(), 2);
         assert_eq!(bars[0].ts, 1_789_732_800);
         assert_eq!(
@@ -958,7 +1098,7 @@ mod tests {
         assert_eq!(row.kind, "perp", "the kind is the front's, from IH");
         assert_eq!(row.alias().as_deref(), Some("BTCUSDT BFU Perp"));
         for tf in Timeframe::ALL {
-            let bars = request("127.0.0.1", port, &btc(), tf, None, 5).unwrap_or_else(|e| panic!("{tf}: {e:#}"));
+            let bars = request("127.0.0.1", port, &btc(), tf, None, 5, false).unwrap_or_else(|e| panic!("{tf}: {e:#}"));
             assert_eq!(bars.len(), 5, "{tf}");
             assert!(bars.windows(2).all(|w| w[0].ts < w[1].ts), "{tf}: not ascending");
             assert!(bars.iter().all(|b| b.low <= b.open.min(b.close) && b.high >= b.open.max(b.close)), "{tf}");
@@ -968,10 +1108,10 @@ mod tests {
         }
         // A listing the front does not know is refused, never answered with invented bars.
         let nosuch = ListingRef { venue: "NOSUCH".into(), symbol: "LISTING".into() };
-        assert!(request("127.0.0.1", port, &nosuch, Timeframe::H1, None, 5).is_err());
+        assert!(request("127.0.0.1", port, &nosuch, Timeframe::H1, None, 5, false).is_err());
         // Scrollback over hours: contiguous pages, since BTCUSDT trades every hour.
-        let newest = request("127.0.0.1", port, &btc(), Timeframe::H1, None, 24).expect("newest");
-        let older = request("127.0.0.1", port, &btc(), Timeframe::H1, Some(newest[0].ts), 24).expect("older");
+        let newest = request("127.0.0.1", port, &btc(), Timeframe::H1, None, 24, false).expect("newest");
+        let older = request("127.0.0.1", port, &btc(), Timeframe::H1, Some(newest[0].ts), 24, false).expect("older");
         assert_eq!(older.len(), 24);
         assert_eq!(older[23].ts, newest[0].ts - 3600, "the page before starts where the newest begins");
     }
@@ -1007,7 +1147,7 @@ mod tests {
         assert_eq!(*keys, Value::Syms(vec![Sym::intern("venue"), Sym::intern("symbol")]));
         assert_eq!(*values, Value::List(vec![Value::Sym(Sym::intern("BFU")), Value::Sym(Sym::intern("BTCUSDT"))]));
         let (port, server) = serve_one(page());
-        request("127.0.0.1", port, &btc(), Timeframe::H1, None, 5).expect("fetch");
+        request("127.0.0.1", port, &btc(), Timeframe::H1, None, 5, false).expect("fetch");
         let Value::List(items) = server.join().expect("server") else { panic!("not a list") };
         assert_eq!(items[1], btc().value());
     }
@@ -1015,7 +1155,7 @@ mod tests {
     #[test]
     fn paging_sends_the_cutoff_as_a_rayforce_timestamp() {
         let (port, server) = serve_one(page());
-        let bars = request("127.0.0.1", port, &btc(), Timeframe::D1, Some(1_789_732_800), 10).expect("fetch");
+        let bars = request("127.0.0.1", port, &btc(), Timeframe::D1, Some(1_789_732_800), 10, false).expect("fetch");
         assert_eq!(bars.len(), 2);
         let request = server.join().expect("server");
         let Value::List(items) = request else { panic!("not a list") };
@@ -1035,18 +1175,42 @@ mod tests {
 
     #[test]
     fn an_unrepresentable_cutoff_is_refused_before_connecting() {
-        let error = request("127.0.0.1", 1, &btc(), Timeframe::H1, Some(i64::MAX), 10).unwrap_err();
+        let error = request("127.0.0.1", 1, &btc(), Timeframe::H1, Some(i64::MAX), 10, false).unwrap_err();
         assert!(error.to_string().contains("outside the Rayforce range"), "{error}");
     }
 
     #[test]
     fn a_reply_without_bars_is_reported() {
-        let error = decode(&Value::Dict(
-            Box::new(Value::Syms(vec![Sym::intern("other")])),
-            Box::new(Value::List(vec![Value::Bool(true)])),
-        ))
+        let error = decode(
+            &Value::Dict(Box::new(Value::Syms(vec![Sym::intern("other")])), Box::new(Value::List(vec![Value::Bool(true)]))),
+            false,
+        )
         .unwrap_err();
         assert_eq!(error.to_string(), "missing history bars");
+    }
+
+    #[test]
+    fn adjusted_bars_scale_the_candle_by_the_adjusted_close_and_leave_the_volume() {
+        let bars = Value::table([
+            ("ts", Value::Timestamps(vec![843_048_000_000_000_000, 843_134_400_000_000_000])),
+            ("open", Value::F64s(vec![100.0, 200.0])),
+            ("high", Value::F64s(vec![110.0, 220.0])),
+            ("low", Value::F64s(vec![90.0, 180.0])),
+            ("close", Value::F64s(vec![100.0, 200.0])),
+            ("volume", Value::F64s(vec![7.0, 8.0])),
+            ("adj_close", Value::F64s(vec![50.0, 200.0])),
+        ])
+        .expect("table");
+        let response = Value::Dict(Box::new(Value::Syms(vec![Sym::intern("bars")])), Box::new(Value::List(vec![bars])));
+        let raw = decode(&response, false).expect("raw");
+        assert_eq!((raw[0].open, raw[0].high, raw[0].low, raw[0].close, raw[0].volume), (100.0, 110.0, 90.0, 100.0, 7.0));
+        let adjusted = decode(&response, true).expect("adjusted");
+        assert_eq!(
+            (adjusted[0].open, adjusted[0].high, adjusted[0].low, adjusted[0].close, adjusted[0].volume),
+            (50.0, 55.0, 45.0, 50.0, 7.0),
+            "halved with the close, the volume as traded"
+        );
+        assert_eq!(adjusted[1].close, 200.0, "a bar with nothing to adjust is as it was");
     }
 
     #[test]
@@ -1061,7 +1225,7 @@ mod tests {
         ])
         .expect("table");
         let response = Value::Dict(Box::new(Value::Syms(vec![Sym::intern("bars")])), Box::new(Value::List(vec![bars])));
-        let error = decode(&response).unwrap_err();
+        let error = decode(&response, false).unwrap_err();
         assert_eq!(error.to_string(), "invalid Rayforce bar");
     }
 
@@ -1471,5 +1635,148 @@ mod tests {
         }
         assert!(history.serves("BTCUSDT BFU Perp").await, "the stale answer stands when the front is away");
         assert!(!history.serves("AAPL US Equity").await);
+    }
+    /// The live-quotes table: a row with no last trade (null) or no trade time is left out, a null previous
+    /// close is the last (no change), a row nobody asked for and a ragged table are refused.
+    #[test]
+    fn a_live_quotes_table_has_the_last_trade_and_the_previous_close() {
+        let at = |s: i64| temporal::from_unix_nanos(s * 1_000_000_000).expect("in range");
+        let table = |symbols: &[&str], last: Vec<f64>, prev: Vec<f64>, ts: Vec<i64>| {
+            Value::table([
+                ("venue", syms(&vec!["EQ"; symbols.len()])),
+                ("symbol", syms(symbols)),
+                ("last", Value::F64s(last)),
+                ("prev_close", Value::F64s(prev)),
+                ("last_ts", Value::Timestamps(ts)),
+            ])
+            .expect("table")
+        };
+        let eq = |symbol: &str| ListingRef { venue: "EQ".into(), symbol: symbol.into() };
+        let refs = [eq("AAPL"), eq("SPY"), eq("MSFT"), eq("BRK.B")];
+        let ok = table(
+            &["AAPL", "SPY", "MSFT", "BRK.B"],
+            vec![358.68, f64::NAN, 493.85, 581.22],
+            vec![355.58, 716.74, f64::NAN, 579.13],
+            vec![at(1000), at(1000), at(2000), i64::MIN],
+        );
+        let got = decode_live(&ok, &refs).expect("decoded");
+        assert_eq!(got.iter().map(|r| r.listing.symbol.as_str()).collect::<Vec<_>>(), ["AAPL", "MSFT"]);
+        assert_eq!((got[0].last, got[0].prev_close, got[0].ts), (358.68, 355.58, 1000));
+        assert_eq!((got[1].last, got[1].prev_close), (493.85, 493.85), "no previous close: no change");
+        let stray = table(&["ZZZ"], vec![1.0], vec![1.0], vec![at(1)]);
+        assert!(decode_live(&stray, &refs).unwrap_err().to_string().contains("not asked for"));
+        let ragged = Value::table([
+            ("venue", syms(&["EQ"])),
+            ("symbol", syms(&["AAPL"])),
+            ("last", Value::F64s(vec![1.0, 2.0])),
+            ("prev_close", Value::F64s(vec![1.0])),
+            ("last_ts", Value::Timestamps(vec![at(1)])),
+        ]);
+        assert!(ragged.is_err() || decode_live(&ragged.expect("table"), &refs).is_err());
+        assert_eq!(decode_live(&table(&[], vec![], vec![], vec![]), &refs).expect("empty").len(), 0);
+    }
+
+    /// An ETF's and a stock's quote is the front's, live, and has a provider to fall back on; a yield's is the
+    /// front's too (its last close) and has none; the rest's is the provider's.
+    #[tokio::test]
+    async fn a_stock_and_an_etf_are_quoted_live_by_the_front_and_have_a_fallback() {
+        let table = Value::table(qualified(&[
+            qk("EQ/AAPL", "EQ", "AAPL", "equity", "US Equity", "Apple Inc", "Stocks"),
+            qk("EQ/SPY", "EQ", "SPY", "etf", "US Equity", "SPDR S&P 500 ETF Trust", "Etfs"),
+            qk("UST/US10Y", "UST", "US10Y", "yield", "Govt", "US Treasury 10 Year", "Rates"),
+            qk("YH/SPX", "YH", "SPX", "index", "Index", "S&P 500 Index", "Americas"),
+        ]))
+        .expect("listings table");
+        let (port, server) = serve_one(table);
+        let history = History::at(&format!("127.0.0.1:{port}")).expect("address");
+        for key in ["AAPL US Equity", "SPY US Equity", "US10Y Govt"] {
+            assert!(history.quotes_from_front(key).await, "the quote of {key} is the front's");
+        }
+        assert!(!history.quotes_from_front("SPX Index").await);
+        assert!(history.quote_has_fallback("AAPL US Equity").await);
+        assert!(history.quote_has_fallback("SPY US Equity").await);
+        assert!(!history.quote_has_fallback("US10Y Govt").await, "the providers have no Treasury source");
+        server.join().expect("server");
+    }
+
+    /// `History::quotes` for stocks: one `front_quotes` call for the listings asked, the daily closes only for the
+    /// sparkline, and in the order asked; a stock with no last trade has no quote, and a key the front does not
+    /// serve is left out.
+    #[tokio::test]
+    async fn live_quotes_come_from_front_quotes_with_a_sparkline_from_the_daily_closes() {
+        let at = |s: i64| temporal::from_unix_nanos(s * 1_000_000_000).expect("in range");
+        let listings = Value::table(qualified(&[
+            qk("EQ/AAPL", "EQ", "AAPL", "equity", "US Equity", "Apple Inc", "Stocks"),
+            qk("EQ/SPY", "EQ", "SPY", "etf", "US Equity", "SPDR S&P 500 ETF Trust", "Etfs"),
+        ]))
+        .expect("listings table");
+        let live = Value::table([
+            ("venue", syms(&["EQ", "EQ"])),
+            ("symbol", syms(&["AAPL", "SPY"])),
+            ("last", Value::F64s(vec![358.68, f64::NAN])),
+            ("prev_close", Value::F64s(vec![355.58, 716.74])),
+            ("last_ts", Value::Timestamps(vec![at(1_795_000_000), i64::MIN])),
+        ])
+        .expect("live table");
+        let closes = Value::table([
+            ("venue", syms(&["EQ", "EQ", "EQ"])),
+            ("symbol", syms(&["AAPL", "AAPL", "AAPL"])),
+            ("ts", Value::Timestamps(vec![at(100), at(200), at(300)])),
+            ("close", Value::F64s(vec![1.0, 2.0, 3.0])),
+        ])
+        .expect("closes table");
+        let (port, server) = serve_many(vec![listings, live, closes]);
+        let history = History::at(&format!("127.0.0.1:{port}")).expect("address");
+        let keys: Vec<String> = ["SPY US Equity", "AAPL US Equity", "NOPE US Equity"].map(String::from).to_vec();
+        let got = history.quotes(&keys).await.expect("quotes").quotes;
+        assert_eq!(got.len(), 1, "SPY has no last trade, NOPE is not served");
+        assert_eq!(got[0].symbol, "AAPL US Equity");
+        assert_eq!((got[0].last, got[0].prev_close, got[0].ts), (358.68, 355.58, 1_795_000_000));
+        assert_eq!(got[0].spark, vec![1.0, 2.0, 3.0]);
+        let requests = server.join().expect("server");
+        let Value::List(call) = &requests[1] else { panic!("the second request is a call: {:?}", requests[1]) };
+        assert_eq!(call[0], Value::Sym(Sym::intern("front_quotes")));
+        let Value::List(asked) = &call[1] else { panic!("listings asked") };
+        assert_eq!(asked.len(), 2, "the two served listings, not the unserved key");
+    }
+    /// An error value from the front (an upstream is away, a request refused) is an error with the front's own
+    /// message, not a table to be read.
+    #[test]
+    fn an_error_reply_carries_the_fronts_message() {
+        let error = answered(Value::Error { code: "error".into(), message: "the quotes service is not reachable at 10.0.0.1:5020".into() })
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("the front answered error") && error.contains("not reachable at 10.0.0.1:5020"), "{error}");
+        let table = Value::table([("venue", syms(&["UST"]))]).expect("table");
+        assert!(answered(table).is_ok(), "a table is an answer");
+    }
+
+    /// The quotes service being away costs the stocks' quotes, not the yields': the yield's quote (daily closes)
+    /// is still answered, and the front's message comes beside it.
+    #[tokio::test]
+    async fn a_failing_live_part_does_not_take_a_yields_quote_with_it() {
+        let at = |s: i64| temporal::from_unix_nanos(s * 1_000_000_000).expect("in range");
+        let listings = Value::table(qualified(&[
+            qk("EQ/AAPL", "EQ", "AAPL", "equity", "US Equity", "Apple Inc", "Stocks"),
+            qk("UST/US10Y", "UST", "US10Y", "yield", "Govt", "US Treasury 10 Year", "Rates"),
+        ]))
+        .expect("listings table");
+        let closes = Value::table([
+            ("venue", syms(&["UST", "UST"])),
+            ("symbol", syms(&["US10Y", "US10Y"])),
+            ("ts", Value::Timestamps(vec![at(100), at(200)])),
+            ("close", Value::F64s(vec![4.85, 4.94])),
+        ])
+        .expect("closes table");
+        let away = Value::Error { code: "error".into(), message: "the quotes service is not reachable at 127.0.0.1:5020".into() };
+        let (port, server) = serve_many(vec![listings, closes, away]);
+        let history = History::at(&format!("127.0.0.1:{port}")).expect("address");
+        let keys: Vec<String> = ["AAPL US Equity", "US10Y Govt"].map(String::from).to_vec();
+        let got = history.quotes(&keys).await.expect("quotes");
+        assert_eq!(got.quotes.iter().map(|q| q.symbol.as_str()).collect::<Vec<_>>(), ["US10Y Govt"]);
+        assert_eq!((got.quotes[0].last, got.quotes[0].prev_close), (4.94, 4.85));
+        let failed = got.failed.expect("the live part failed");
+        assert!(failed.contains("not reachable at 127.0.0.1:5020"), "{failed}");
+        server.join().expect("server");
     }
 }

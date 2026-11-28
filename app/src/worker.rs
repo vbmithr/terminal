@@ -304,8 +304,28 @@ impl Shared {
             let mut quotes = Vec::new();
             if !fronts.is_empty() {
                 match history.quotes(&fronts).await {
-                    Ok(from_front) => quotes = from_front,
-                    Err(e) => self.send(Response::Status(format!("front quotes: {e:#}"))),
+                    Ok(quoted) => {
+                        if let Some(failed) = &quoted.failed {
+                            self.send(Response::Status(format!("front quotes: {failed}")));
+                        }
+                        // A stock the front holds no quote for (the quotes service is away, does not hold the
+                        // symbol, or it has not traded) still has a provider; a yield has none.
+                        for symbol in &fronts {
+                            if !quoted.quotes.iter().any(|q| &q.symbol == symbol) && history.quote_has_fallback(symbol).await {
+                                rest.push(symbol.clone());
+                            }
+                        }
+                        quotes = quoted.quotes;
+                    }
+                    Err(e) => {
+                        self.send(Response::Status(format!("front quotes: {e:#}")));
+                        // The front being away costs a stock's quote nothing: its provider answers.
+                        for symbol in &fronts {
+                            if history.quote_has_fallback(symbol).await {
+                                rest.push(symbol.clone());
+                            }
+                        }
+                    }
                 }
             }
             if !rest.is_empty() {
