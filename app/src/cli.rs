@@ -271,8 +271,6 @@ fn config_report() -> String {
         if cfg!(feature = "rayforce-history") { "built in" } else { "not built in (--features rayforce-history)" }
     );
     let _ = writeln!(out, "TR_PROVIDER       {}", env("TR_PROVIDER").unwrap_or_else(|| "unset".into()));
-    let alpaca = env("APCA_API_KEY_ID").is_some() && env("APCA_API_SECRET_KEY").is_some();
-    let _ = writeln!(out, "Alpaca keys       {}", if alpaca { "set" } else { "unset" });
     out
 }
 

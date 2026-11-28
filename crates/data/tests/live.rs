@@ -25,7 +25,7 @@ mod markets {
 
     fn m() -> Markets {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-        Markets::new(None).unwrap()
+        Markets::new().unwrap()
     }
 
     #[tokio::test]

@@ -1,6 +1,6 @@
 [package]
 name = "tr-data"
-description = "Pluggable market-data providers (Alpaca, Yahoo, sample)"
+description = "Pluggable market-data providers (Yahoo, Binance, sample)"
 version.workspace = true
 edition.workspace = true
 

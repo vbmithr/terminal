@@ -84,7 +84,7 @@ gets the native title bar with traffic lights, window vibrancy behind the sideba
   | Crypto | Binance public REST (`data-api.binance.vision`, then `api.binance.com`), Coinbase Exchange fallback | Binance 24h ticker |
   | US Treasuries | The Rayforce front (Treasury.gov's daily par yields, loaded server-side by dm's `ust` loader); Yahoo `^IRX/^FVX/^TNX/^TYX` intraday | The front (last two closes) |
   | FX, indices, futures | Yahoo Finance (`EURUSD=X`, `^GSPC`, `CL=F`) | Yahoo spark (batched) |
-  | Stocks, ETFs | Alpaca when `APCA_API_KEY_ID`/`APCA_API_SECRET_KEY` are set, else Yahoo | Yahoo spark |
+  | Stocks, ETFs | Yahoo | Yahoo spark |
 
   These sources are polled, not streamed: live ticks will arrive over IPC from the Rayforce service.
 
@@ -178,7 +178,6 @@ GPU interface. Alternatively, run the current checkout directly with Cargo:
 ```sh
 cargo run --release                  # Yahoo data
 TR_PROVIDER=sample cargo run --release   # offline
-APCA_API_KEY_ID=… APCA_API_SECRET_KEY=… cargo run --release   # Alpaca
 ```
 
 For the optional Rayforce chart history path, see [Local Rayforce chart history](services/rayforce/README.md).
@@ -236,7 +235,7 @@ Every push to `master` builds it and deploys it with the site to
 What the browser build can and can't do yet:
 
 - Crypto is live, because Binance and Coinbase allow cross-origin requests. History, quotes and
-  order books come from them. Yahoo, Treasury.gov, Alpaca and CoinDesk don't allow them, so every
+  order books come from them. Yahoo, Treasury.gov and CoinDesk don't allow them, so every
   other market shows sample data and the toolbar says "Crypto live". A same-origin proxy can fix
   that later.
 - Live ticks need the Rayforce service, which is desktop-only, so the browser build has none.
@@ -313,8 +312,8 @@ app/            eframe shell: command line, docked panes, chart widget, panels
   web/          the page that hosts the browser build
 crates/core     Bar/Series, timeframes, market keys + security catalog, indicators and their
                 registry (codes, parameters, panes, levels), sample data
-crates/data     MarketData trait; per-class router (Binance/Coinbase, Yahoo,
-                Alpaca), sample provider with simulated ticks;
+crates/data     MarketData trait; per-class router (Binance/Coinbase, Yahoo),
+                sample provider with simulated ticks;
                 the browser router (crypto live, the rest sampled) and a tokio/browser task shim
 crates/chart    wgpu renderer, LOD pyramids, viewport math, axes, drawings, egui paint callback
 crates/congress Senate eFD + House Clerk parsers, rosters, SQLite store, refresh, alerts, performance
@@ -403,6 +402,6 @@ cargo bench -p tr-core && cargo bench -p tr-chart
   not OCR'd, so their trades are not itemised.
 - Estimated performance uses disclosed value bands (midpoints), so it is an estimate of trade-level
   skill, not a reconstruction of anyone's portfolio.
-- Yahoo's chart endpoint is unofficial and rate-limited; use Alpaca for a supported free source.
+- Yahoo's chart endpoint is unofficial and rate-limited; the Rayforce front (`data.rayforce`) serves stocks from Alpaca's supported feed.
   Senate eFD terms prohibit using the data for commercial purposes or credit decisions; the terminal
   accepts the eFD agreement on your behalf for personal research use.

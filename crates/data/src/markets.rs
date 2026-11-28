@@ -4,7 +4,7 @@
 //! |---|---|---|
 //! | Crypto | Binance klines (Coinbase fallback) | Binance 24h ticker |
 //! | Govt | the Rayforce front (daily and wider); Yahoo `^TNX` etc. intraday | the Rayforce front |
-//! | Equity/ETF | Alpaca if keyed, else Yahoo | Yahoo spark |
+//! | Equity/ETF | Yahoo | Yahoo spark |
 //! | FX/Index/Comdty | Yahoo (`EURUSD=X`, `^GSPC`, `CL=F`) | Yahoo spark |
 //! | HIP-3 perps (`xyz:AAPL`) | — | — |
 //!
@@ -15,7 +15,6 @@ use anyhow::{Result, anyhow, bail};
 use async_trait::async_trait;
 use tr_core::{AssetClass, Bar, Security, Timeframe, catalog};
 
-use crate::alpaca::AlpacaProvider;
 use crate::crypto::CryptoProvider;
 use crate::yahoo::{YahooProvider, yahoo_symbol};
 use crate::{MarketData, NewsItem, OptionChain, OrderBook, Quote, SearchHit, YieldCurves, perp_unsupported, security};
@@ -23,18 +22,15 @@ use crate::{MarketData, NewsItem, OptionChain, OrderBook, Quote, SearchHit, Yiel
 pub struct Markets {
     yahoo: YahooProvider,
     crypto: CryptoProvider,
-    alpaca: Option<AlpacaProvider>,
     name: String,
 }
 
 impl Markets {
-    pub fn new(alpaca: Option<AlpacaProvider>) -> Result<Self> {
-        let name = if alpaca.is_some() { "alpaca+yahoo+binance" } else { "yahoo+binance" }.to_string();
+    pub fn new() -> Result<Self> {
         Ok(Self {
             yahoo: YahooProvider::new()?,
             crypto: CryptoProvider::new()?,
-            alpaca,
-            name,
+            name: "yahoo+binance".to_string(),
         })
     }
 }
@@ -61,13 +57,6 @@ impl MarketData for Markets {
                 "{} is served by the Rayforce front (data.rayforce in prefs.toml), which is not configured or does not list it",
                 sec.key()
             ),
-            AssetClass::Equity | AssetClass::Etf if self.alpaca.is_some() => {
-                let a = self.alpaca.as_ref().expect("checked");
-                match a.history(&sec.ticker, tf, end, limit).await {
-                    Ok(b) if !b.is_empty() => Ok(b),
-                    _ => self.yahoo.history(&yahoo_symbol(&sec), tf, end, limit).await,
-                }
-            }
             _ => self.yahoo.history(&yahoo_symbol(&sec), tf, end, limit).await,
         }
     }

@@ -58,30 +58,24 @@ in the four repositories. The earlier commits of `rftp` and `equotes` are on Git
 
 ## Decisions still open
 
-1. **Terminal's own Alpaca provider** (`crates/data/src/alpaca.rs`, intraday and daily bars when keys are set in the
-   environment). The front now serves intraday bars for stocks (Alpaca's, through `equotes`), so it can go: delete it, the keys
-   on the Terminal machine, and the routing in `markets.rs`. Two differences to accept first: the front's intraday volume is
-   IEX's own (a few per cent of the market's), and a chart of a stock no longer works if `equotes` is away (no provider
-   fallback for a key the front declares intraday).
-2. **IH on `arjuna`.** Decided to leave it on the laptop. If it ever moves, the choices are a second, front-only IH on
+1. **IH on `arjuna`.** Decided to leave it on the laptop. If it ever moves, the choices are a second, front-only IH on
    `arjuna` with its own database (the front does not use instrument ids), or the production IH itself (its database is
    the identity registry the FHV2 workers resolve against: a migration with FHV2 repointed, the riskiest option).
-3. **Which commits go where**: whether `rftp` and `equotes` stay private, and the licence they declare (ISC).
+2. **Which commits go where**: whether `rftp` and `equotes` stay private, and the licence they declare (ISC).
 
 ## Next steps, in order
 
-1. **Delete Terminal's Alpaca provider** (decision 1 above): the front's intraday bars replace it.
-2. **Show what the front already sends**: bid, ask, sizes, the session's open, high and low, and the volume (the free feed's
+1. **Show what the front already sends**: bid, ask, sizes, the session's open, high and low, and the volume (the free feed's
    volume is IEX's own, a few per cent of the market's, and must say so). The data is in `front_quotes`; Terminal's quote
    type does not carry it. Small to medium, mostly UI.
-3. **Append the Coinlake archive on a timer**, and catch up from 2026-11-13. A timer on `arjuna` running `append.sh`; it needs a
+2. **Append the Coinlake archive on a timer**, and catch up from 2026-11-13. A timer on `arjuna` running `append.sh`; it needs a
    Coinlake API key there (a credential: in an environment file like Alpaca's). Small.
-4. **Phase 7: Terminal stops carrying its own data code**: drop the built-in catalog and the dropdown's Yahoo search, then
-   shrink the providers to a client of the front, the sample data and the demo mode. Depends on 1. Medium.
-5. **Alerts on `arjuna`**: the weekly check above, as something that tells you (a failed unit, a stale bar, a full disk). Small.
-6. **A wider universe**: more ETFs and stocks is a longer `rftp/refdata/eq.csv`. The EQ database is replaced daily, so the load
+3. **Phase 7: Terminal stops carrying its own data code**: drop the built-in catalog and the dropdown's Yahoo search, then
+   shrink the providers to a client of the front, the sample data and the demo mode. The front now serves what the providers still did for stocks, indices, futures and FX; crypto quotes are what is left. Medium.
+4. **Alerts on `arjuna`**: the weekly check above, as something that tells you (a failed unit, a stale bar, a full disk). Small.
+5. **A wider universe**: more ETFs and stocks is a longer `rftp/refdata/eq.csv`. The EQ database is replaced daily, so the load
    time and the disk grow with it. Small.
-7. **Larger**: the live crypto path through the front (the tickerplant, quotes, book and depth already exist on the backend
+6. **Larger**: the live crypto path through the front (the tickerplant, quotes, book and depth already exist on the backend
    side: phases 3 to 5), push updates instead of polling, IH on `arjuna` (decision 2).
 
 ## Where things are

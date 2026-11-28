@@ -7,7 +7,7 @@ and what happens when something is away. What is behind the front (the services,
 
 ## Terminal in the picture
 
-Terminal is a client. It has its built-in providers (Binance and Coinbase for crypto, Yahoo, Alpaca, web sources, a
+Terminal is a client. It has its built-in providers (Binance and Coinbase for crypto, Yahoo, web sources, a
 sample provider; `TR_PROVIDER=sample` runs offline), and **one optional address**, the *front*:
 
 ```toml
@@ -32,7 +32,7 @@ front serves all market data and the providers shrink to nothing (phase 7 of the
        |               (history)   (crypto      (everything  (live ETF
        |                           listings)    else listed)  and stock quotes)
        |
-       '-- providers: Binance, Coinbase, Yahoo, Alpaca, web ... still serve what the front does not
+       '-- providers: Binance, Coinbase, Yahoo, web ... still serve what the front does not
 ```
 
 ## What Terminal asks the front

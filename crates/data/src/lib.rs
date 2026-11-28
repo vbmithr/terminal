@@ -6,8 +6,8 @@
 //!   live ticks).
 //! - Otherwise [`markets::Markets`] routes each asset class to a free source: Binance public
 //!   REST (Coinbase as fallback) for crypto, the Rayforce front (not a built-in
-//!   provider) for US Treasury yields, Yahoo Finance for FX, indices, futures, ETFs and stocks, or Alpaca for
-//!   US stocks/ETFs when `APCA_API_KEY_ID` + `APCA_API_SECRET_KEY` are set.
+//!   provider) for US Treasury yields, Yahoo Finance for FX, indices, futures, ETFs and stocks.
+//!   (Alpaca's stock data comes through the Rayforce front, not from a built-in provider.)
 //!
 //! The router is wrapped in [`Fallback`]. A source that fails is an error the interface shows:
 //! bars, quotes and the yield curve are never replaced by generated ones, since they carry no
@@ -22,7 +22,6 @@
 //! the offline sample provider simulates them ([`MarketData::live`]).
 
 #[cfg(not(target_arch = "wasm32"))]
-pub mod alpaca;
 pub mod crypto;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod markets;
@@ -422,21 +421,12 @@ pub fn perp_unsupported(symbol: &str) -> anyhow::Error {
     anyhow::anyhow!("{symbol} is a HIP-3 perp with no configured market data source")
 }
 
-/// The built-in markets from environment variables: Alpaca when its keys are set, else the free
-/// sources. Shared by [`from_env`] and [`from_env_strict`].
+/// The built-in markets: the free sources. Shared by [`from_env`] and [`from_env_strict`].
 #[cfg(not(target_arch = "wasm32"))]
 fn markets_from_env() -> Result<markets::Markets> {
     // reqwest uses rustls; pin one crypto provider.
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-    let var = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
-    let alpaca = match (var("APCA_API_KEY_ID"), var("APCA_API_SECRET_KEY")) {
-        (Some(key), Some(secret)) => {
-            let feed = var("APCA_DATA_FEED").unwrap_or_else(|| "iex".into());
-            alpaca::AlpacaProvider::new(key, secret, feed).map_err(|e| tracing::warn!("alpaca init failed: {e:#}")).ok()
-        }
-        _ => None,
-    };
-    markets::Markets::new(alpaca)
+    markets::Markets::new()
 }
 
 /// Whether the environment asks for the sample provider (`TR_PROVIDER=sample`).
