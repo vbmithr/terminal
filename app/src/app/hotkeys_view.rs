@@ -232,7 +232,8 @@ impl TerminalApp {
                  every asset class appear as you type; Up/Down or Tab (Shift+Tab back) selects, Right completes. Shift+Enter opens the \
                  security in a new tab beside the current one instead of replacing it, and Alt+Left and \
                  Alt+Right step the focused pane back and forward through the symbols it showed. Ctrl+PageDown \
-                 and Ctrl+PageUp move between the tabs of a group, Ctrl+Alt+Arrows between panes by \
+                 and Ctrl+PageUp move between the tabs of a group (add Shift to move the tab itself), \
+                 Ctrl+Alt+Arrows between panes by \
                  direction, and Tab and Shift+Tab visit every pane in turn, hidden tabs included.",
             );
 
@@ -341,9 +342,10 @@ impl TerminalApp {
             );
             para(
                 ui,
-                "Drag a tab, or the empty part of a pane's header, onto another pane: the compass shows where it \
-                 lands (centre adds a tab, arrows split), or drop at a window edge. Drag dividers to resize; \
-                 double-click one to equalise.",
+                "Drag a tab along its group's tab strip to reorder it (a mark shows where it goes), or onto \
+                 another group's strip to move it there at that position. Drag a tab, or the empty part of a pane's \
+                 header, onto another pane: the compass shows where it lands (centre adds a tab, arrows split), or \
+                 drop at a window edge. Drag dividers to resize; double-click one to equalise.",
             );
 
             section(ui, "Saved layouts");

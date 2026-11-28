@@ -359,6 +359,44 @@ impl Node {
         self.normalize();
     }
 
+    /// Put `id` in the tab group at `path` at tab position `index` (clamped to the group) and make it the active tab.
+    /// `index` counts the group's tabs without `id`, so a tab moved inside its own group ends at `index` of the new order.
+    pub fn insert_tab_at(&mut self, path: &[usize], index: usize, id: PaneId) {
+        self.remove_raw(id);
+        if matches!(self.get_mut(path), Some(Node::Tabs { .. })) {
+            if let Some(Node::Tabs { panes, active }) = self.get_mut(path) {
+                let at = index.min(panes.len());
+                panes.insert(at, id);
+                *active = at;
+            }
+        } else if self.get_mut(path).is_some() {
+            // The path led to a split: add as a tab of its first group.
+            self.insert_at(path, Zone::Center, id);
+        }
+        self.normalize();
+    }
+
+    /// Move the tab `id` `delta` places within its group, without wrapping, and keep the active tab the active one.
+    /// `false` when `id` is not docked, is alone in its group, or is already at that end.
+    pub fn move_tab(&mut self, id: PaneId, delta: i32) -> bool {
+        let Some(path) = self.find(id) else { return false };
+        let Some(Node::Tabs { panes, active }) = self.get_mut(&path) else { return false };
+        let Some(from) = panes.iter().position(|&p| p == id) else { return false };
+        let last = i64::try_from(panes.len() - 1).unwrap_or(0);
+        let wanted = (i64::try_from(from).unwrap_or(0) + i64::from(delta)).clamp(0, last);
+        let to = usize::try_from(wanted).unwrap_or(from);
+        if to == from {
+            return false;
+        }
+        let active_id = panes.get(*active).copied();
+        let moved = panes.remove(from);
+        panes.insert(to, moved);
+        if let Some(a) = active_id {
+            *active = panes.iter().position(|&p| p == a).unwrap_or(0);
+        }
+        true
+    }
+
     /// Remove empty groups, collapse single-child splits, flatten nested splits in the same
     /// direction and renormalise shares. Keeps an empty root group if nothing is left.
     pub fn normalize(&mut self) {
@@ -737,5 +775,48 @@ mod tests {
         assert_eq!(tree.step_tab(1, -1), Some(3), "and back round to the last");
         assert_eq!(tree.step_tab(9, 1), None, "a group of one tab has nowhere to go");
         assert_eq!(tree.step_tab(77, 1), None, "a pane that is not docked");
+    }
+    #[test]
+    fn a_tab_is_inserted_at_a_position_in_its_group() {
+        let mut n = Node::Tabs { panes: vec![1, 2, 3, 4], active: 0 };
+        // `index` counts the group's tabs without the one inserted: 3 puts 1 last, 0 puts it first again.
+        n.insert_tab_at(&[], 3, 1);
+        assert_eq!(n.panes(), vec![2, 3, 4, 1]);
+        n.insert_tab_at(&[], 0, 1);
+        assert_eq!(n.panes(), vec![1, 2, 3, 4]);
+        n.insert_tab_at(&[], 2, 4);
+        assert_eq!(n.panes(), vec![1, 2, 4, 3]);
+        assert_eq!(n.visible(), vec![4], "the moved tab becomes the active one");
+        n.insert_tab_at(&[], 99, 1);
+        assert_eq!(n.panes(), vec![2, 4, 3, 1], "an index past the end lands last");
+        n.insert_tab_at(&[], 3, 1);
+        assert_eq!(n.panes(), vec![2, 4, 3, 1], "where it already is changes nothing");
+    }
+
+    #[test]
+    fn a_tab_moved_to_another_group_lands_at_the_position() {
+        let tabs = |panes: Vec<PaneId>| Node::Tabs { panes, active: 0 };
+        let mut n = Node::split(Dir::Row, vec![tabs(vec![1, 2, 3]), tabs(vec![7, 8])]);
+        n.insert_tab_at(&[1], 1, 2);
+        assert_eq!(n.panes(), vec![1, 3, 7, 2, 8], "2 leaves the first group and lands between 7 and 8");
+        // The last tab of a group leaving takes the group, and the split with it.
+        let mut m = Node::split(Dir::Row, vec![Node::leaf(5), tabs(vec![7, 8])]);
+        m.insert_tab_at(&[1], 0, 5);
+        assert_eq!(m.panes(), vec![5, 7, 8]);
+        assert!(matches!(&m, Node::Tabs { .. }), "the emptied group is gone, and so is the split");
+    }
+
+    #[test]
+    fn a_tab_moves_one_place_without_wrapping() {
+        let mut n = Node::Tabs { panes: vec![1, 2, 3], active: 2 };
+        assert!(n.move_tab(1, 1));
+        assert_eq!(n.panes(), vec![2, 1, 3]);
+        assert_eq!(n.visible(), vec![3], "the active tab stays the active one");
+        assert!(!n.move_tab(3, 1), "already last");
+        assert!(!n.move_tab(2, -1), "already first");
+        assert!(n.move_tab(3, -5), "a long step stops at the end");
+        assert_eq!(n.panes(), vec![3, 2, 1]);
+        assert!(!Node::leaf(9).move_tab(9, 1), "a tab alone in its group has nowhere to go");
+        assert!(!n.move_tab(77, 1), "a pane that is not docked");
     }
 }

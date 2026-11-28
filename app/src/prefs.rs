@@ -241,6 +241,8 @@ pub enum Action {
     SymbolForward,
     NextTab,
     PrevTab,
+    MoveTabLeft,
+    MoveTabRight,
     FocusLeft,
     FocusRight,
     FocusUp,
@@ -257,7 +259,7 @@ pub enum Action {
 }
 
 impl Action {
-    pub const ALL: [Action; 56] = [
+    pub const ALL: [Action; 58] = [
         Action::Help,
         Action::Congress,
         Action::Politicians,
@@ -301,6 +303,8 @@ impl Action {
         Action::SymbolForward,
         Action::NextTab,
         Action::PrevTab,
+        Action::MoveTabLeft,
+        Action::MoveTabRight,
         Action::FocusLeft,
         Action::FocusRight,
         Action::FocusUp,
@@ -363,6 +367,8 @@ impl Action {
             Action::SymbolForward => "Next symbol in this pane".into(),
             Action::NextTab => "Next tab in this group".into(),
             Action::PrevTab => "Previous tab in this group".into(),
+            Action::MoveTabLeft => "Move this tab left in its group".into(),
+            Action::MoveTabRight => "Move this tab right in its group".into(),
             Action::FocusLeft => "Focus the pane to the left".into(),
             Action::FocusRight => "Focus the pane to the right".into(),
             Action::FocusUp => "Focus the pane above".into(),
@@ -391,6 +397,8 @@ impl Action {
             | A::SymbolForward
             | A::NextTab
             | A::PrevTab
+            | A::MoveTabLeft
+            | A::MoveTabRight
             | A::FocusLeft
             | A::FocusRight
             | A::FocusUp
@@ -616,6 +624,9 @@ impl Default for Keymap {
         // Tabs of a group like a browser's; panes by direction beside the other ⌘⌥ workspace keys.
         bind(Action::NextTab, "Cmd+PageDown");
         bind(Action::PrevTab, "Cmd+PageUp");
+        // Reordering is the same keys with Shift, as in a browser.
+        bind(Action::MoveTabLeft, "Cmd+Shift+PageUp");
+        bind(Action::MoveTabRight, "Cmd+Shift+PageDown");
         bind(Action::FocusLeft, "Cmd+Alt+Left");
         bind(Action::FocusRight, "Cmd+Alt+Right");
         bind(Action::FocusUp, "Cmd+Alt+Up");
@@ -827,6 +838,9 @@ mod tests {
         assert_eq!(k.action_for(Key::ArrowRight, Modifiers::ALT), Some(Action::SymbolForward));
         assert_eq!(k.action_for(Key::PageDown, Modifiers::COMMAND), Some(Action::NextTab));
         assert_eq!(k.action_for(Key::PageUp, Modifiers::COMMAND), Some(Action::PrevTab));
+        let cmd_shift = Modifiers::COMMAND | Modifiers::SHIFT;
+        assert_eq!(k.action_for(Key::PageDown, cmd_shift), Some(Action::MoveTabRight));
+        assert_eq!(k.action_for(Key::PageUp, cmd_shift), Some(Action::MoveTabLeft));
         let cmd_alt = Modifiers::COMMAND | Modifiers::ALT;
         assert_eq!(k.action_for(Key::ArrowLeft, cmd_alt), Some(Action::FocusLeft));
         assert_eq!(k.action_for(Key::ArrowRight, cmd_alt), Some(Action::FocusRight));

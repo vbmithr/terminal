@@ -275,6 +275,7 @@ Settings › Hotkeys. On Linux and Windows ⌘ is Ctrl and ⌥ is Alt.
 | Tab · ⇧Tab | next · previous pane |
 | ⌘1 … ⌘0 · ⌘⇧O | new chart, watchlist, news, order book, world markets, yield curve, Congress, politicians, alerts, search pane · options chain |
 | ⌘D · ⌘⇧D · ⌘T · ⌘W · ⌘⇧P | split right · split down · new tab · close pane · pop out |
+| ⌘PageDown · ⌘PageUp · ⌘⇧PageDown · ⌘⇧PageUp | next · previous tab of the group · move the tab right · left (or drag it along the tab strip) |
 | ⌘S · ⌥1 … ⌥9 | save layout · switch to saved layout 1–9 |
 | ⌃⌘S (Ctrl+Shift+S) · ⌘⌥S | toggle sidebar · move sidebar to the other side |
 | ⌘⌥T · ⌘, | cycle theme · settings |

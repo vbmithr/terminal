@@ -164,10 +164,18 @@ enum GroupCmd {
     Link(PaneId, Option<Link>),
     StartRename(PaneId),
     Rename(PaneId, String),
+    /// Move a tab this many places within its group.
+    MoveTab(PaneId, i32),
 }
 
 /// Pointer travel (points) before a press on a tab becomes a drag.
 const DRAG_THRESHOLD: f32 = 5.0;
+
+/// How far below a tab strip a dragged tab is still reordering rather than docking: generous for the group the tab
+/// came from (a drag wanders, and the first step below the strip would otherwise show the pane's dock preview), and
+/// modest for any other group, whose pane below is also a target.
+const OWN_STRIP_REACH: f32 = 30.0;
+const OTHER_STRIP_REACH: f32 = 12.0;
 
 /// Where a dragged pane would land.
 #[derive(Debug, Clone, PartialEq)]
@@ -181,10 +189,16 @@ pub struct DropTarget {
     pub group: Option<usize>,
     /// Dropping here would change nothing.
     pub noop: bool,
+    /// Where among the group's tabs a tab dropped on the tab strip lands (the tabs without the dragged one);
+    /// `None` for a drop on the pane itself, which docks relative to it.
+    pub index: Option<usize>,
 }
 
 impl DropTarget {
     pub fn label(&self) -> &'static str {
+        if self.index.is_some() {
+            return "Move Tab Here";
+        }
         match (self.group.is_some(), self.zone) {
             (_, Zone::Center) => "Add as Tab",
             (true, Zone::Left) => "Split Left",
@@ -232,7 +246,14 @@ pub fn drop_target(area: Rect, groups: &[crate::dock::Group], pos: egui::Pos2, d
         };
         if let Some(z) = z {
             let alone = groups.len() == 1 && groups[0].panes == [dragged];
-            return Some(DropTarget { path: Vec::new(), zone: z, preview: z.preview(area), group: None, noop: alone });
+            return Some(DropTarget {
+                path: Vec::new(),
+                zone: z,
+                preview: z.preview(area),
+                group: None,
+                noop: alone,
+                index: None,
+            });
         }
     }
     let (gi, g) = groups.iter().enumerate().find(|(_, g)| g.rect.contains(pos))?;
@@ -243,7 +264,67 @@ pub fn drop_target(area: Rect, groups: &[crate::dock::Group], pos: egui::Pos2, d
         .unwrap_or_else(|| Zone::at(g.rect, pos));
     // A pane alone in its group can't be docked relative to itself.
     let noop = g.panes == [dragged];
-    Some(DropTarget { path: g.path.clone(), zone, preview: zone.preview(g.rect), group: Some(gi), noop })
+    Some(DropTarget { path: g.path.clone(), zone, preview: zone.preview(g.rect), group: Some(gi), noop, index: None })
+}
+
+/// Where a dragged pane would land: over a group's tab strip (and a little below it: see `OWN_STRIP_REACH`) it takes a
+/// position among the tabs; otherwise at a window edge it docks there, and anywhere else over a group it docks
+/// relative to the pane. The strip comes first, so a tab reordered at the end of a strip that touches the window's top,
+/// left or right is not taken for a dock at the edge; the edge is still reached just outside the panels.
+pub fn drop_target_with_tabs(
+    area: Rect,
+    groups: &[crate::dock::Group],
+    strips: &[TabStrip],
+    pos: egui::Pos2,
+    dragged: PaneId,
+) -> Option<DropTarget> {
+    strip_target(strips, groups, pos, dragged).or_else(|| drop_target(area, groups, pos, dragged))
+}
+
+/// One group's tab strip as drawn this frame: its band, and the rectangle of each tab that fits, in order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TabStrip {
+    pub path: Vec<usize>,
+    pub band: Rect,
+    pub tabs: Vec<(PaneId, Rect)>,
+}
+
+/// How many of the strip's tabs lie wholly left of `x`'s tab midpoints: the slot a tab dropped at `x` takes among them.
+fn tab_slot(tabs: &[(PaneId, Rect)], x: f32) -> usize {
+    tabs.iter().take_while(|(_, r)| r.center().x < x).count()
+}
+
+/// The drop target of a pointer over a group's tab strip: the slot among its tabs, shown as an insertion mark. The
+/// tabs counted are the strip's visible ones, which are the first of the group; the slot is turned into an index among
+/// the group's tabs without the dragged one, and dropping where it already is changes nothing.
+fn strip_target(
+    strips: &[TabStrip],
+    groups: &[crate::dock::Group],
+    pos: egui::Pos2,
+    dragged: PaneId,
+) -> Option<DropTarget> {
+    let reach = |s: &TabStrip| {
+        let own = groups.iter().any(|g| g.path == s.path && g.panes.contains(&dragged));
+        Rect::from_min_max(s.band.min, s.band.max + vec2(0.0, if own { OWN_STRIP_REACH } else { OTHER_STRIP_REACH }))
+    };
+    let strip = strips.iter().find(|s| reach(s).contains(pos))?;
+    let (gi, g) = groups.iter().enumerate().find(|(_, g)| g.path == strip.path)?;
+    let slot = tab_slot(&strip.tabs, pos.x);
+    let current = g.panes.iter().position(|&p| p == dragged);
+    let index = match current {
+        Some(c) if slot > c => slot - 1,
+        _ => slot,
+    };
+    let at = strip.tabs.get(slot).map(|(_, r)| r.left()).or_else(|| strip.tabs.last().map(|(_, r)| r.right()))?;
+    let mark = Rect::from_min_max(pos2(at - 1.5, strip.band.top() + 3.0), pos2(at + 1.5, strip.band.bottom() - 1.0));
+    Some(DropTarget {
+        path: g.path.clone(),
+        zone: Zone::Center,
+        preview: mark,
+        group: Some(gi),
+        noop: current == Some(index),
+        index: Some(index),
+    })
 }
 
 fn draw_compass(layer: &egui::Painter, rect: Rect, current: Zone, noop: bool) {
@@ -402,6 +483,32 @@ impl TerminalApp {
             }
             None => self.status = "This group has only one tab".into(),
         }
+    }
+
+    /// Ctrl+Shift+PageDown and Ctrl+Shift+PageUp: move the focused tab `delta` places in its group.
+    pub(super) fn move_tab(&mut self, delta: i32) {
+        let Some(from) = self.focused_visible() else { return };
+        self.move_tab_of(from, delta);
+    }
+
+    /// Move the tab of `id` `delta` places within its group (no wrapping), and say what happened.
+    fn move_tab_of(&mut self, id: PaneId, delta: i32) {
+        let title = self.idx(id).map(|i| self.panes[i].display_title()).unwrap_or_default();
+        if self.dock.move_tab(id, delta) {
+            self.preset = None;
+            self.status = format!("Moved {title} {}", if delta < 0 { "left" } else { "right" });
+            return;
+        }
+        let alone = self
+            .dock
+            .find(id)
+            .and_then(|path| self.dock.get(&path))
+            .is_some_and(|n| matches!(n, Node::Tabs { panes, .. } if panes.len() <= 1));
+        self.status = if alone {
+            "This group has only one tab".into()
+        } else {
+            format!("{title} is already the {} tab", if delta < 0 { "first" } else { "last" })
+        };
     }
 
     /// Ctrl+Alt+Arrows: focus the pane nearest the focused one in `heading`. The geometry comes from
@@ -1117,10 +1224,11 @@ impl TerminalApp {
         }
         let (mut groups, dividers) = self.dock.layout(area, gap);
         let appear = self.dock_motion.apply(ui.ctx(), &self.dock, &mut groups);
+        let mut strips = Vec::new();
         for (g, a) in groups.iter().zip(appear) {
             let opacity = ui.opacity();
             ui.multiply_opacity(a);
-            self.render_group(ui, g, &mut actions, &mut cmds);
+            self.render_group(ui, g, &mut actions, &mut cmds, &mut strips);
             ui.set_opacity(opacity);
         }
         for d in &dividers {
@@ -1150,7 +1258,7 @@ impl TerminalApp {
                 self.dock.equalize(&d.path);
             }
         }
-        self.drag_and_drop(ui, area, &groups);
+        self.drag_and_drop(ui, area, &groups, &strips);
         self.apply_group_cmds(cmds);
         actions
     }
@@ -1183,6 +1291,7 @@ impl TerminalApp {
         g: &crate::dock::Group,
         actions: &mut Vec<Action>,
         cmds: &mut Vec<GroupCmd>,
+        strips: &mut Vec<TabStrip>,
     ) {
         let Some(active) = g.active_pane() else { return };
         let focused = active == self.focus;
@@ -1208,7 +1317,7 @@ impl TerminalApp {
         let controls_left = tabs_right - ctrl_w;
         let tabs_right = if controls_fit { controls_left - 10.0 } else { tabs_right };
         let press = ui.input(|i| if i.pointer.primary_pressed() { i.pointer.press_origin() } else { None });
-        let mut over_close = false;
+        let mut tab_rects: Vec<(PaneId, Rect)> = Vec::new();
         let mut x = strip.left() + 4.0;
         let n = g.panes.len().max(1) as f32;
         let max_w = ((tabs_right - x) / n - 2.0).clamp(54.0, 220.0);
@@ -1226,6 +1335,7 @@ impl TerminalApp {
                 break;
             }
             let tr = Rect::from_min_size(pos2(x, strip.top() + 3.0), vec2(w, th - 3.0));
+            tab_rects.push((pid, tr));
             let resp = ui.interact(tr, Id::new(("tab", pid)), Sense::click_and_drag());
             let hover = anim::spring_bool(ui.ctx(), Id::new(("tab-hover", pid)), resp.hovered());
             let tp = ui.painter_at(tr);
@@ -1261,7 +1371,6 @@ impl TerminalApp {
             if is_active || resp.hovered() {
                 let cr = ui.interact(close, Id::new(("tab-close", pid)), Sense::click());
                 if cr.hovered() {
-                    over_close = true;
                     tp.rect_filled(close, 4, theme::control_hover());
                 }
                 let c = close.center();
@@ -1305,11 +1414,13 @@ impl TerminalApp {
                 self.drag = Some(super::Drag { pane: pid, origin: p, active: false });
             }
             resp.on_hover_text(format!(
-                "{title}\nDrag to move or dock · double-click to rename · middle-click to close"
+                "{title}\nDrag to reorder, move or dock · double-click to rename · middle-click to close"
             ))
-            .context_menu(|ui| tab_menu(ui, pid, link, cmds));
+            .context_menu(|ui| tab_menu(ui, pid, link, (ti > 0, ti + 1 < g.panes.len()), cmds));
             x += w + 2.0;
         }
+
+        strips.push(TabStrip { path: g.path.clone(), band: strip, tabs: tab_rects });
 
         // The empty part of the header strip drags the active pane too.
         if let Some(p) = press
@@ -1320,10 +1431,8 @@ impl TerminalApp {
         {
             self.drag = Some(super::Drag { pane: active, origin: p, active: false });
         }
-        let strip_hover = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| strip.contains(p) && p.x < tabs_right);
-        if let Some(icon) = strip_cursor(over_close, strip_hover, self.drag.is_some()) {
-            ui.ctx().set_cursor_icon(icon);
-        }
+        // The pointer stays the arrow over the strip, as everywhere else in the dock: a tab shows what it does by
+        // moving (an insertion mark, an outline), not by changing the pointer.
 
         // Group buttons.
         let plus = btn(2.0);
@@ -1355,7 +1464,7 @@ impl TerminalApp {
                     }
                 });
             }
-            tab_menu(ui, active, link, cmds);
+            tab_menu(ui, active, link, (g.active > 0, g.active + 1 < g.panes.len()), cmds);
         });
 
         if let Some(ci) = chart_idx {
@@ -1413,7 +1522,7 @@ impl TerminalApp {
     /// threshold it becomes active: a ghost of the pane follows the pointer, the hovered
     /// pane shows a five-way dock compass, and the landing area is highlighted and labelled.
     /// Release drops; Esc or releasing over nothing cancels.
-    fn drag_and_drop(&mut self, ui: &mut Ui, area: Rect, groups: &[crate::dock::Group]) {
+    fn drag_and_drop(&mut self, ui: &mut Ui, area: Rect, groups: &[crate::dock::Group], strips: &[TabStrip]) {
         let Some(mut drag) = self.drag else { return };
         let (pos, down, esc) =
             ui.input(|i| (i.pointer.latest_pos(), i.pointer.primary_down(), i.key_pressed(egui::Key::Escape)));
@@ -1440,8 +1549,7 @@ impl TerminalApp {
             }
             return;
         };
-        ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
-        let target = drop_target(area, groups, pos, drag.pane);
+        let target = drop_target_with_tabs(area, groups, strips, pos, drag.pane);
         let layer = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, Id::new("dock-drop")));
         let accent = theme::accent();
         // Every pane is a potential target: outline them faintly.
@@ -1454,10 +1562,31 @@ impl TerminalApp {
             );
         }
         if let Some(t) = &target {
-            if let Some(g) = t.group.and_then(|i| groups.get(i)) {
+            if t.index.is_none()
+                && let Some(g) = t.group.and_then(|i| groups.get(i))
+            {
                 draw_compass(&layer, g.rect, t.zone, t.noop);
             }
-            if !t.noop {
+            if t.index.is_some() {
+                // Reordering: the strip is outlined, so it is plain which mode this is, and (unless the tab is
+                // where it would land) an insertion mark between two tabs and a small label under it.
+                if let Some(s) = strips.iter().find(|s| s.path == t.path) {
+                    layer.rect_stroke(
+                        s.band.shrink(0.5),
+                        4.0,
+                        Stroke::new(1.5, accent.gamma_multiply(0.7)),
+                        StrokeKind::Inside,
+                    );
+                }
+                if !t.noop {
+                    layer.rect_filled(t.preview, 2.0, accent);
+                    let lg = layer.layout_no_wrap(t.label().into(), ui_font(12.0), Color32::WHITE);
+                    let pill =
+                        Rect::from_center_size(pos2(t.preview.center().x, t.preview.bottom() + 16.0), lg.size() + vec2(14.0, 6.0));
+                    layer.rect_filled(pill, 7.0, accent);
+                    layer.galley(pill.min + vec2(7.0, 3.0), lg, Color32::WHITE);
+                }
+            } else if !t.noop {
                 let r = t.preview.shrink(4.0);
                 layer.rect_filled(r, theme::CARD_RADIUS, accent.gamma_multiply(0.20));
                 layer.rect_stroke(r, theme::CARD_RADIUS, Stroke::new(2.0, accent), StrokeKind::Inside);
@@ -1473,7 +1602,10 @@ impl TerminalApp {
         if !down {
             self.drag = None;
             if let Some(t) = target.filter(|t| !t.noop) {
-                self.dock.insert_at(&t.path, t.zone, drag.pane);
+                match t.index {
+                    Some(i) => self.dock.insert_tab_at(&t.path, i, drag.pane),
+                    None => self.dock.insert_at(&t.path, t.zone, drag.pane),
+                }
                 self.focus = drag.pane;
                 self.preset = None;
                 self.status = format!(
@@ -1552,6 +1684,7 @@ impl TerminalApp {
                     }
                 }
                 GroupCmd::Link(id, l) => self.set_link(id, l),
+                GroupCmd::MoveTab(id, delta) => self.move_tab_of(id, delta),
                 GroupCmd::StartRename(id) => {
                     let t = self.idx(id).map(|i| self.panes[i].display_title()).unwrap_or_default();
                     self.renaming_tab = Some((id, t));
@@ -1644,22 +1777,8 @@ impl TerminalApp {
 }
 
 /// Shared tab / pane options menu.
-/// The cursor over a group's tab strip: a pointing hand over a close button (it is clicked, not
-/// dragged), the grab hand elsewhere on the strip (a tab or the empty part picks the pane up),
-/// and none while a drag is under way, which sets its own.
-fn strip_cursor(over_close: bool, over_strip: bool, dragging: bool) -> Option<CursorIcon> {
-    if dragging {
-        None
-    } else if over_close {
-        Some(CursorIcon::PointingHand)
-    } else if over_strip {
-        Some(CursorIcon::Grab)
-    } else {
-        None
-    }
-}
-
-fn tab_menu(ui: &mut Ui, pid: PaneId, link: Option<Link>, cmds: &mut Vec<GroupCmd>) {
+/// The tab's context menu. `can_move` says whether it has a neighbour to its left and to its right.
+fn tab_menu(ui: &mut Ui, pid: PaneId, link: Option<Link>, can_move: (bool, bool), cmds: &mut Vec<GroupCmd>) {
     ui.set_min_width(200.0);
     for (label, zone) in [("Split Right", Zone::Right), ("Split Down", Zone::Bottom)] {
         ui.menu_button(label, |ui| {
@@ -1682,6 +1801,18 @@ fn tab_menu(ui: &mut Ui, pid: PaneId, link: Option<Link>, cmds: &mut Vec<GroupCm
                 cmds.push(GroupCmd::Link(pid, Some(l)));
                 ui.close();
             }
+        }
+    });
+    ui.add_enabled_ui(can_move.0, |ui| {
+        if ui.button("Move Tab Left").clicked() {
+            cmds.push(GroupCmd::MoveTab(pid, -1));
+            ui.close();
+        }
+    });
+    ui.add_enabled_ui(can_move.1, |ui| {
+        if ui.button("Move Tab Right").clicked() {
+            cmds.push(GroupCmd::MoveTab(pid, 1));
+            ui.close();
         }
     });
     if ui.button("Rename Tab…").clicked() {
@@ -1711,18 +1842,6 @@ mod tests {
     fn groups(n: &Node) -> (Rect, Vec<crate::dock::Group>) {
         let area = Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 600.0));
         (area, n.layout(area, 6.0).0)
-    }
-
-    #[test]
-    fn the_close_button_shows_a_hand_not_the_grab_cursor() {
-        // Over the close button: it is clicked, not dragged.
-        assert_eq!(strip_cursor(true, true, false), Some(CursorIcon::PointingHand));
-        // Elsewhere on the strip, a tab or the empty part picks the pane up.
-        assert_eq!(strip_cursor(false, true, false), Some(CursorIcon::Grab));
-        // Off the strip nothing is set, and during a drag the drag's own cursor stands.
-        assert_eq!(strip_cursor(false, false, false), None);
-        assert_eq!(strip_cursor(true, true, true), None);
-        assert_eq!(strip_cursor(false, true, true), None);
     }
 
     #[test]
@@ -1805,5 +1924,82 @@ mod tests {
         let dragged = Node::split_with(Dir::Column, vec![Node::leaf(2), Node::leaf(1)], vec![0.3, 0.7]);
         let (shown, target, _) = step(&dragged, 6.1, 900.0);
         assert_eq!(shown, target);
+    }
+    /// Four tabs of 98 points a step of 100 from 4 points in, as drawn, and the band they sit in.
+    fn four_tab_strip() -> (Node, Rect, Vec<crate::dock::Group>, Vec<TabStrip>) {
+        let n = Node::Tabs { panes: vec![1, 2, 3, 4], active: 0 };
+        let (area, gs) = groups(&n);
+        let band = Rect::from_min_size(gs[0].rect.min, vec2(gs[0].rect.width(), 26.0));
+        let tabs = (0..4u8)
+            .map(|i| {
+                let left = band.left() + 4.0 + f32::from(i) * 100.0;
+                (PaneId::from(i) + 1, Rect::from_min_size(pos2(left, band.top() + 3.0), vec2(98.0, 23.0)))
+            })
+            .collect();
+        let strips = vec![TabStrip { path: gs[0].path.clone(), band, tabs }];
+        (n, area, gs, strips)
+    }
+
+    #[test]
+    fn a_tab_dropped_on_the_strip_takes_the_slot_under_the_pointer() {
+        let (n, _, gs, strips) = four_tab_strip();
+        let band = strips[0].band;
+        let at = |x: f32, dragged: PaneId| strip_target(&strips, &gs, pos2(band.left() + x, band.center().y), dragged);
+        // Tab 1 dragged: before itself, or between itself and tab 2, is where it already is.
+        assert!(at(10.0, 1).unwrap().noop);
+        assert!(at(100.0, 1).unwrap().noop);
+        // Between tabs 3 and 4 (centres at 53, 153, 253, 353): it lands third, after the others close up.
+        let t = at(300.0, 1).unwrap();
+        assert_eq!((t.index, t.noop, t.group, t.zone), (Some(2), false, Some(0), Zone::Center));
+        assert_eq!(t.label(), "Move Tab Here");
+        assert_eq!(t.preview.center().x, band.left() + 4.0 + 300.0, "the mark sits at the left edge of the tab it goes before");
+        let mut moved = n.clone();
+        moved.insert_tab_at(&t.path, t.index.unwrap(), 1);
+        assert_eq!(moved.panes(), vec![2, 3, 1, 4]);
+        // Past the last tab: last, with the mark at its right edge.
+        let t = at(390.0, 1).unwrap();
+        assert_eq!(t.index, Some(3));
+        assert_eq!(t.preview.center().x, band.left() + 4.0 + 300.0 + 98.0);
+        // Tab 4 dragged to the front, and left where it is after the last tab.
+        assert_eq!(at(10.0, 4).unwrap().index, Some(0));
+        assert!(at(390.0, 4).unwrap().noop && at(300.0, 4).unwrap().noop);
+        // A tab from another group lands at the slot, whatever the group's own order.
+        let t = at(100.0, 99).unwrap();
+        assert_eq!((t.index, t.noop), (Some(1), false));
+        // Off the strip there is nothing here: the pane below is the pane's.
+        assert!(strip_target(&strips, &gs, pos2(band.left() + 100.0, band.bottom() + 40.0), 1).is_none());
+    }
+
+    #[test]
+    fn the_strip_wins_over_the_window_edge_inside_the_panels_and_the_edge_is_still_reachable_outside() {
+        let (_, area, gs, strips) = four_tab_strip();
+        let band = strips[0].band;
+        // On the strip, even in the first 18 points of the window's top edge, or at its left or right end: reordering.
+        for p in [pos2(band.left() + 300.0, band.top() + 8.0), pos2(band.left() + 3.0, band.center().y), pos2(band.right() - 3.0, band.center().y)] {
+            let t = drop_target_with_tabs(area, &gs, &strips, p, 1).unwrap();
+            assert!(t.index.is_some(), "{p:?} reorders, it does not dock at the edge");
+            assert_ne!(t.zone, Zone::Left);
+        }
+        // Just outside the panels the window edge docks, as before.
+        let t = drop_target_with_tabs(area, &gs, &strips, pos2(band.left() + 300.0, area.top() - 8.0), 1).unwrap();
+        assert_eq!((t.group, t.zone, t.index), (None, Zone::Top, None));
+        let t = drop_target_with_tabs(area, &gs, &strips, pos2(area.left() - 8.0, band.bottom() + 100.0), 1).unwrap();
+        assert_eq!((t.group, t.zone, t.index), (None, Zone::Left, None));
+    }
+
+    #[test]
+    fn a_tab_keeps_reordering_a_little_below_its_own_strip_and_docks_further_down() {
+        let (_, _, gs, strips) = four_tab_strip();
+        let band = strips[0].band;
+        let x = band.left() + 300.0;
+        // The group the tab came from: 30 points below the strip are still the strip's (a drag wanders).
+        assert!(strip_target(&strips, &gs, pos2(x, band.bottom() + 25.0), 1).is_some());
+        // A tab from elsewhere gets a smaller margin, since the pane below is a target for it too.
+        assert!(strip_target(&strips, &gs, pos2(x, band.bottom() + 8.0), 99).is_some());
+        assert!(strip_target(&strips, &gs, pos2(x, band.bottom() + 25.0), 99).is_none());
+        // Well below, it is the pane's: the dock compass, not a position among the tabs.
+        let (area, ..) = four_tab_strip();
+        let _ = area;
+        assert!(strip_target(&strips, &gs, pos2(x, band.bottom() + 60.0), 1).is_none());
     }
 }

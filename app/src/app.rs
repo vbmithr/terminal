@@ -1446,6 +1446,8 @@ impl TerminalApp {
             A::SymbolForward => self.step_symbol(false),
             A::NextTab => self.step_tab(1),
             A::PrevTab => self.step_tab(-1),
+            A::MoveTabLeft => self.move_tab(-1),
+            A::MoveTabRight => self.move_tab(1),
             A::FocusLeft => self.focus_toward(crate::dock::Heading::Left),
             A::FocusRight => self.focus_toward(crate::dock::Heading::Right),
             A::FocusUp => self.focus_toward(crate::dock::Heading::Up),
