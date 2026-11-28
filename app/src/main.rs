@@ -18,7 +18,6 @@ mod layouts;
 mod markets_view;
 mod palette;
 mod prefs;
-#[cfg(feature = "rayforce-history")]
 mod rayforce_history;
 mod storage;
 mod symbol_history;

@@ -29,7 +29,7 @@ const USAGE: &str = "usage: terminal cli <command> [args]
   listings [query]             what the Rayforce front lists, with coverage
   describe                     what the Rayforce front says it is, and whether its upstreams answer
 
-The Rayforce commands need a build with `--features rayforce-history` and `data.rayforce` in prefs.toml.";
+The Rayforce commands need `data.rayforce` in prefs.toml.";
 
 /// What the bare program says of itself, before the commands of `cli`.
 const PROGRAM: &str = "terminal: a market-data workstation
@@ -138,15 +138,12 @@ struct Row {
 /// What asking the front gave.
 #[derive(Debug)]
 enum FrontView {
-    /// No `data.rayforce`, or a build without the client.
+    /// No `data.rayforce`.
     NotConfigured,
-    // Built only when the Rayforce client is (`rayforce-history`); other builds are always `NotConfigured`.
-    #[cfg_attr(not(feature = "rayforce-history"), allow(dead_code))]
     Down {
         address: String,
         error: String,
     },
-    #[cfg_attr(not(feature = "rayforce-history"), allow(dead_code))]
     Up {
         address: String,
         rows: Vec<Row>,
@@ -155,7 +152,6 @@ enum FrontView {
 
 /// What the front's listings suggest for `query`: its own rows, none when it is not configured or
 /// does not answer.
-#[cfg(feature = "rayforce-history")]
 async fn front_hits(query: &str) -> Vec<SearchHit> {
     match crate::rayforce_history::History::configured() {
         Ok(Some(history)) => history.hits(query, 8).await,
@@ -163,12 +159,7 @@ async fn front_hits(query: &str) -> Vec<SearchHit> {
     }
 }
 
-#[cfg(not(feature = "rayforce-history"))]
-async fn front_hits(_query: &str) -> Vec<SearchHit> {
-    Vec::new()
-}
 
-#[cfg(feature = "rayforce-history")]
 async fn front_view() -> FrontView {
     let history = match crate::rayforce_history::History::configured() {
         Ok(Some(history)) => history,
@@ -200,10 +191,6 @@ async fn front_view() -> FrontView {
     }
 }
 
-#[cfg(not(feature = "rayforce-history"))]
-async fn front_view() -> FrontView {
-    FrontView::NotConfigured
-}
 
 /// Where a history request goes.
 #[derive(Debug, Clone, PartialEq)]
@@ -216,7 +203,6 @@ enum Route {
     Provider,
 }
 
-#[cfg(feature = "rayforce-history")]
 async fn fetch_from_front(route: &Route, tf: Timeframe, end: Option<i64>, limit: usize) -> Result<Vec<Bar>> {
     let Some(history) = crate::rayforce_history::History::configured()? else {
         bail!("data.rayforce is not set in prefs.toml");
@@ -231,12 +217,7 @@ async fn fetch_from_front(route: &Route, tf: Timeframe, end: Option<i64>, limit:
     }
 }
 
-#[cfg(not(feature = "rayforce-history"))]
-async fn fetch_from_front(_: &Route, _: Timeframe, _: Option<i64>, _: usize) -> Result<Vec<Bar>> {
-    bail!("this build has no Rayforce client (build with --features rayforce-history)")
-}
 
-#[cfg(feature = "rayforce-history")]
 async fn describe() -> Result<String> {
     let Some(history) = crate::rayforce_history::History::configured()? else {
         bail!("data.rayforce is not set in prefs.toml");
@@ -251,10 +232,6 @@ async fn describe() -> Result<String> {
     Ok(out)
 }
 
-#[cfg(not(feature = "rayforce-history"))]
-async fn describe() -> Result<String> {
-    bail!("this build has no Rayforce client (build with --features rayforce-history)")
-}
 
 // ---- commands ------------------------------------------------------------------------------
 
@@ -268,11 +245,6 @@ fn config_report() -> String {
     let _ = writeln!(out, "prefs.toml        {}", if prefs_path.exists() { "present" } else { "absent (defaults)" });
     let _ =
         writeln!(out, "data.rayforce     {}", prefs.data.rayforce.as_deref().unwrap_or("not set (built-in providers)"));
-    let _ = writeln!(
-        out,
-        "rayforce client   {}",
-        if cfg!(feature = "rayforce-history") { "built in" } else { "not built in (--features rayforce-history)" }
-    );
     let _ = writeln!(out, "TR_PROVIDER       {}", env("TR_PROVIDER").unwrap_or_else(|| "unset".into()));
     out
 }
@@ -537,7 +509,6 @@ async fn quotes(args: &[String]) -> Result<String> {
 /// The quotes the front serves, the keys that go to the provider (those it does not serve, and the stocks it
 /// could not quote), its address, and what it said when it failed; nothing served when no front is
 /// configured, or when the build has no client.
-#[cfg(feature = "rayforce-history")]
 async fn front_quotes(keys: &[String]) -> Result<(Vec<Quote>, Vec<String>, String, Option<String>)> {
     let Some(history) = crate::rayforce_history::History::configured()? else {
         return Ok((Vec::new(), keys.to_vec(), String::new(), None));
@@ -566,10 +537,6 @@ async fn front_quotes(keys: &[String]) -> Result<(Vec<Quote>, Vec<String>, Strin
     Ok((quotes, rest, history.address(), note))
 }
 
-#[cfg(not(feature = "rayforce-history"))]
-async fn front_quotes(keys: &[String]) -> Result<(Vec<Quote>, Vec<String>, String, Option<String>)> {
-    Ok((Vec::new(), keys.to_vec(), String::new(), None))
-}
 
 /// One line per key asked, in the order asked, under the source that answered it; a key no source
 /// answered says so.
@@ -617,7 +584,6 @@ async fn curve() -> Result<String> {
     }
 }
 
-#[cfg(feature = "rayforce-history")]
 async fn front_curves() -> Result<Option<(YieldCurves, String)>> {
     match crate::rayforce_history::History::configured()? {
         Some(history) => Ok(Some((history.yield_curves().await?, history.address()))),
@@ -625,10 +591,6 @@ async fn front_curves() -> Result<Option<(YieldCurves, String)>> {
     }
 }
 
-#[cfg(not(feature = "rayforce-history"))]
-async fn front_curves() -> Result<Option<(YieldCurves, String)>> {
-    Ok(None)
-}
 
 fn curve_report(source: &str, curves: &YieldCurves) -> String {
     let mut out = String::new();

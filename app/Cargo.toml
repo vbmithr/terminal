@@ -7,7 +7,6 @@ default-run = "terminal"
 
 [features]
 congress = ["tr-congress/ingest"]
-rayforce-history = ["dep:rayforce-rs-ipc"]
 
 [dependencies]
 tr-core.workspace = true
@@ -47,4 +46,3 @@ async-trait = "0.1"
 [dependencies.rayforce-rs-ipc]
 git = "https://github.com/deepmarker/rayforce-rs-ipc"
 rev = "4022e58e5343a9c77fc64584a3e1fdab7a2dffad"
-optional = true

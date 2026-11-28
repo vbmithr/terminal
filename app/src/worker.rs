@@ -227,8 +227,7 @@ pub struct Worker {
     tx: tokio::sync::mpsc::UnboundedSender<Request>,
     pub rx: mpsc::Receiver<Response>,
     /// The Rayforce front, for the interface thread's questions about what it serves.
-    #[cfg(feature = "rayforce-history")]
-    rayforce: Option<Arc<crate::rayforce_history::History>>,
+        rayforce: Option<Arc<crate::rayforce_history::History>>,
     _rt: tokio::runtime::Runtime,
 }
 
@@ -237,8 +236,7 @@ type SeriesMap = HashMap<PaneId, (u64, Arc<Vec<Bar>>)>;
 
 struct Shared {
     provider: Provider,
-    #[cfg(feature = "rayforce-history")]
-    rayforce: Option<Arc<crate::rayforce_history::History>>,
+        rayforce: Option<Arc<crate::rayforce_history::History>>,
     /// Authoritative bars per chart pane (history, paging and live ticks all merge here),
     /// tagged with the pane's load generation.
     series: std::sync::Mutex<SeriesMap>,
@@ -254,15 +252,9 @@ struct Shared {
 impl Shared {
     /// Whether the Rayforce front serves this chart's key. Its charts take no simulated live feed.
     async fn rayforce_chart(&self, symbol: &str) -> bool {
-        #[cfg(feature = "rayforce-history")]
-        return match &self.rayforce {
+        match &self.rayforce {
             Some(history) => history.serves(symbol).await,
             None => false,
-        };
-        #[cfg(not(feature = "rayforce-history"))]
-        {
-            let _ = symbol;
-            false
         }
     }
 
@@ -273,8 +265,7 @@ impl Shared {
         end: Option<i64>,
         limit: usize,
     ) -> anyhow::Result<Vec<Bar>> {
-        #[cfg(feature = "rayforce-history")]
-        if let Some(history) = &self.rayforce {
+                if let Some(history) = &self.rayforce {
             if history.serves_at(symbol, tf).await {
                 return history.fetch(symbol, tf, end, limit).await;
             }
@@ -286,8 +277,7 @@ impl Shared {
     /// the provider. A front that fails costs only its own keys: the failure is reported and the
     /// provider's quotes still arrive.
     async fn quotes(&self, symbols: &[String]) -> anyhow::Result<Vec<Quote>> {
-        #[cfg(feature = "rayforce-history")]
-        if let Some(history) = &self.rayforce {
+                if let Some(history) = &self.rayforce {
             let (mut fronts, mut rest) = (Vec::new(), Vec::new());
             for symbol in symbols {
                 if history.quotes_from_front(symbol).await {
@@ -334,8 +324,7 @@ impl Shared {
     /// The Treasury curve: the Rayforce front's when one is configured, the provider's otherwise (the
     /// built-in providers have no Treasury source any more: only the demo's generated curve).
     async fn yield_curves(&self) -> anyhow::Result<YieldCurves> {
-        #[cfg(feature = "rayforce-history")]
-        if let Some(history) = &self.rayforce {
+                if let Some(history) = &self.rayforce {
             return history.yield_curves().await;
         }
         self.provider.yield_curves().await
@@ -414,8 +403,7 @@ impl Worker {
             provider,
             series: Default::default(),
             sources: Default::default(),
-            #[cfg(feature = "rayforce-history")]
-            rayforce: crate::rayforce_history::History::configured()?.map(Arc::new),
+                        rayforce: crate::rayforce_history::History::configured()?.map(Arc::new),
             db: Mutex::new(db),
             out,
             ctx,
@@ -423,10 +411,8 @@ impl Worker {
 
         // Ask the front what it serves now, so the interface can tell a perp from a missing one
         // before the first chart does.
-        #[cfg(feature = "rayforce-history")]
-        let rayforce = shared.rayforce.clone();
-        #[cfg(feature = "rayforce-history")]
-        if let Some(history) = rayforce.clone() {
+                let rayforce = shared.rayforce.clone();
+                if let Some(history) = rayforce.clone() {
             rt.spawn(async move {
                 history.serves("").await;
             });
@@ -464,8 +450,7 @@ impl Worker {
         Ok(Self {
             tx,
             rx,
-            #[cfg(feature = "rayforce-history")]
-            rayforce,
+                        rayforce,
             _rt: rt,
         })
     }
@@ -474,24 +459,12 @@ impl Worker {
     /// request): one when the ticker names a single listing, several when it is listed on more
     /// than one venue or kind, none when the front has not said or lists none.
     pub fn front_candidates(&self, ticker: &str) -> Vec<String> {
-        #[cfg(feature = "rayforce-history")]
-        return self.rayforce.as_ref().map(|history| history.candidates(ticker)).unwrap_or_default();
-        #[cfg(not(feature = "rayforce-history"))]
-        {
-            let _ = ticker;
-            Vec::new()
-        }
+        self.rayforce.as_ref().map(|history| history.candidates(ticker)).unwrap_or_default()
     }
 
     /// Whether the Rayforce front served this key when last asked (never a request).
     pub fn has_chart_history(&self, symbol: &str) -> bool {
-        #[cfg(feature = "rayforce-history")]
-        return self.rayforce.as_ref().is_some_and(|history| history.knows(symbol));
-        #[cfg(not(feature = "rayforce-history"))]
-        {
-            let _ = symbol;
-            false
-        }
+        self.rayforce.as_ref().is_some_and(|history| history.knows(symbol))
     }
 
     pub fn send(&self, req: Request) {
@@ -766,24 +739,19 @@ async fn handle(s: &Arc<Shared>, req: Request) {
             s.send(Response::OrderBook { pane, symbol, ask, book });
         }
         Request::SearchFront(query) => {
-            #[cfg(feature = "rayforce-history")]
-            if let Some(history) = &s.rayforce {
+                        if let Some(history) = &s.rayforce {
                 let hits = history.hits(&query, 8).await;
                 if !hits.is_empty() {
                     s.send(Response::SearchHits { query, hits });
                 }
             }
-            #[cfg(not(feature = "rayforce-history"))]
-            let _ = query;
         }
         Request::Search(query) => {
             let started = std::time::Instant::now();
             // The front's own listings first: they are what a venue key opens. The provider's
             // hits follow, without repeating a key.
-            #[allow(unused_mut)]
             let mut hits: Vec<SearchHit> = Vec::new();
-            #[cfg(feature = "rayforce-history")]
-            if let Some(history) = &s.rayforce {
+                        if let Some(history) = &s.rayforce {
                 hits = history.hits(&query, 8).await;
                 // The front answers from its cached listings, at once; the provider's search is a
                 // network round trip. The front's rows go out first, so they are not held back by it.
@@ -1079,8 +1047,7 @@ mod tests {
             provider: std::sync::Arc::new(tr_data::sample::SampleProvider::at(0, 10)),
             series: Default::default(),
             sources: Default::default(),
-            #[cfg(feature = "rayforce-history")]
-            rayforce: None,
+                        rayforce: None,
             db: Mutex::new(Db::open_in_memory().unwrap()),
             out,
             ctx: egui::Context::default(),
@@ -1158,8 +1125,7 @@ mod tests {
             provider: Arc::new(KnowsOne { known: "KNOWN US Equity" }),
             series: Default::default(),
             sources: Default::default(),
-            #[cfg(feature = "rayforce-history")]
-            rayforce: None,
+                        rayforce: None,
             db: Mutex::new(Db::open_in_memory().unwrap()),
             out,
             ctx: egui::Context::default(),
@@ -1189,8 +1155,7 @@ mod tests {
             provider: provider.clone(),
             series: Default::default(),
             sources: Default::default(),
-            #[cfg(feature = "rayforce-history")]
-            rayforce: None,
+                        rayforce: None,
             db: Mutex::new(Db::open_in_memory().unwrap()),
             out,
             ctx: egui::Context::default(),

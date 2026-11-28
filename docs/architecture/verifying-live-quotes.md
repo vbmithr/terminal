@@ -7,8 +7,8 @@ failure in its log means are in `equotes/doc/verifying.md`; the picture is in [o
 
 ## What you need
 
-- A Terminal built with the Rayforce client: `cargo run --release --features rayforce-history` (the CLI is
-  `terminal cli ...`, the same binary). Without the feature there is no front: everything comes from the providers.
+- A Terminal: `cargo run --release` (the CLI is `terminal cli ...`, the same binary). The Rayforce client is always
+  built in; without `data.rayforce` there is no front and everything comes from the providers.
 - `data.rayforce` in `~/.config/terminal/prefs.toml` pointing at the front (`10.0.0.1:5017` on `arjuna`).
 
 ```sh
@@ -16,7 +16,6 @@ terminal cli config
 config dir        /home/vb/.config/terminal
 prefs.toml        present
 data.rayforce     10.0.0.1:5017
-rayforce client   built in            # "not built in" means the build lacks --features rayforce-history
 ```
 
 ## 1. The front lists the stock
