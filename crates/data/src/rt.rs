@@ -1,66 +1,20 @@
-//! Background tasks and timers on either target: tokio on the desktop, the browser's event
-//! loop on the web (`wasm32`), where there is one thread and no tokio runtime.
+//! Background tasks and timers, on tokio.
 
 use std::future::Future;
-use std::time::Duration;
-
-use web_time::Instant;
+use std::time::{Duration, Instant};
 
 /// Run `fut` in the background.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn spawn<F: Future<Output = ()> + Send + 'static>(fut: F) {
     tokio::spawn(fut);
 }
 
-/// Run `fut` in the background.
-#[cfg(target_arch = "wasm32")]
-pub fn spawn<F: Future<Output = ()> + 'static>(fut: F) {
-    wasm_bindgen_futures::spawn_local(fut);
-}
-
-/// Run CPU-bound work off the async workers; `None` if it panicked. The web has one thread,
-/// so there it runs inline.
-#[cfg(not(target_arch = "wasm32"))]
+/// Run CPU-bound work off the async workers; `None` if it panicked.
 pub async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
     tokio::task::spawn_blocking(f).await.ok()
 }
 
-/// Run CPU-bound work off the async workers; `None` if it panicked. The web has one thread,
-/// so there it runs inline.
-#[cfg(target_arch = "wasm32")]
-pub async fn blocking<T>(f: impl FnOnce() -> T) -> Option<T> {
-    Some(f())
-}
-
-#[cfg(not(target_arch = "wasm32"))]
 pub async fn sleep(d: Duration) {
     tokio::time::sleep(d).await;
-}
-
-/// Resolves after `d`, through a `setTimeout` set on the first poll and cleared if the sleep is
-/// dropped before it fires.
-#[cfg(target_arch = "wasm32")]
-pub fn sleep(d: Duration) -> impl Future<Output = ()> + Send {
-    struct Timer(Option<i32>);
-    impl Drop for Timer {
-        fn drop(&mut self) {
-            if let (Some(id), Some(w)) = (self.0, web_sys::window()) {
-                w.clear_timeout_with_handle(id);
-            }
-        }
-    }
-    let ms = d.as_millis().min(i32::MAX as u128) as i32;
-    // A promise isn't `Send`. The web build has one thread, so wrapping it is sound, and the provider
-    // traits' `Send` futures can then wait on it.
-    send_wrapper::SendWrapper::new(async move {
-        let mut timer = Timer(None);
-        let promise = js_sys::Promise::new(&mut |resolve, _| {
-            timer.0 = web_sys::window()
-                .and_then(|w| w.set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, ms).ok());
-        });
-        let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
-        timer.0 = None; // it fired
-    })
 }
 
 /// `fut` ran past its deadline.
@@ -106,7 +60,7 @@ impl Interval {
     }
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

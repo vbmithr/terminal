@@ -24,7 +24,7 @@ use tr_chart::drawings::Tool;
 use tr_congress::Trade;
 use tr_congress::db::{Alert, PoliticianSummary};
 use tr_data::{NewsItem, OrderBook, Quote, SearchHit, YieldCurves};
-use web_time::Instant;
+use std::time::Instant;
 
 use crate::anim;
 use crate::chart_view::ChartState;
@@ -562,7 +562,6 @@ fn settings_path() -> std::path::PathBuf {
 }
 
 /// Open a URL or path with the system handler.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn open_external(target: &str) -> std::io::Result<()> {
     let opener = if cfg!(target_os = "macos") {
         "open"
@@ -572,16 +571,6 @@ pub fn open_external(target: &str) -> std::io::Result<()> {
         "xdg-open"
     };
     std::process::Command::new(opener).arg(target).spawn().map(|_| ())
-}
-
-/// Open a URL in a new browser tab.
-#[cfg(target_arch = "wasm32")]
-pub fn open_external(target: &str) -> std::io::Result<()> {
-    let window = web_sys::window().ok_or_else(|| std::io::Error::other("no browser window"))?;
-    window
-        .open_with_url_and_target_and_features(target, "_blank", "noopener")
-        .map(|_| ())
-        .map_err(|_| std::io::Error::other("the browser blocked the new tab"))
 }
 
 fn prefs_path() -> std::path::PathBuf {
@@ -722,12 +711,6 @@ impl TerminalApp {
     /// Replace the status bar message.
     pub fn set_status(&mut self, status: String) {
         self.status = status;
-    }
-
-    /// Show the frame-time readout (as F12 does); the browser's `?fps` flag.
-    #[cfg(target_arch = "wasm32")]
-    pub fn show_perf(&mut self) {
-        self.show_perf = true;
     }
 
     fn save_settings(&self) {
@@ -1143,7 +1126,7 @@ impl TerminalApp {
 
     /// Freshness line for the Congress feed: last check, newest filing, next check.
     fn congress_freshness(&self) -> String {
-        if cfg!(any(target_arch = "wasm32", not(feature = "congress"))) {
+        if cfg!(not(feature = "congress")) {
             return crate::congress_view::UNAVAILABLE_NOTE.into();
         }
         let newest = self.latest.iter().map(|t| t.filed_date).max();
@@ -1520,8 +1503,7 @@ impl TerminalApp {
             self.last_feed = Some(Instant::now());
         }
         self.save_dirty_themes(false);
-        // A browser tab can close without an exit callback, so save sooner there.
-        let every = Duration::from_secs(if cfg!(target_arch = "wasm32") { 2 } else { 10 });
+        let every = Duration::from_secs(10);
         if self.last_save.elapsed() > every {
             self.autosave();
             self.last_save = Instant::now();
@@ -1701,13 +1683,6 @@ impl eframe::App for TerminalApp {
         }
         let cpu = frame_start.elapsed().as_secs_f64() * 1e3;
         self.perf_cpu_ms = self.perf_cpu_ms * 0.9 + cpu * 0.1;
-        #[cfg(target_arch = "wasm32")]
-        crate::web::record_frame(&crate::web::FrameStats {
-            ui_ms: self.perf_cpu_ms,
-            interval_ms: self.perf_dt_ms,
-            last_cpu_ms: frame.info().cpu_usage.map_or(0.0, |s| f64::from(s) * 1e3),
-            frames: ctx.cumulative_frame_nr(),
-        });
         if self.show_perf {
             // Measure continuously while the readout is visible.
             ctx.request_repaint();

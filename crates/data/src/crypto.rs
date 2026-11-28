@@ -173,28 +173,17 @@ pub struct CryptoProvider {
 impl CryptoProvider {
     pub fn new() -> Result<Self> {
         let client = reqwest::Client::builder();
-        // Browsers set their own User-Agent, and fetch takes its timeout per request.
-        #[cfg(not(target_arch = "wasm32"))]
         let client = client.user_agent(concat!("terminal/", env!("CARGO_PKG_VERSION"))).timeout(TIMEOUT);
         Ok(Self { client: client.build()? })
     }
 
     async fn get(&self, url: &str, query: &[(&str, String)]) -> Result<String> {
         let req = self.client.get(url).query(query);
-        #[cfg(target_arch = "wasm32")]
-        let req = req.timeout(TIMEOUT);
-        let fetch = async move {
-            let resp = req.send().await?;
-            if !resp.status().is_success() {
-                bail!("GET {url}: HTTP {}", resp.status());
-            }
-            Ok(resp.text().await?)
-        };
-        // A browser fetch holds JavaScript values, which are not `Send`. The web build has
-        // one thread, so asserting it is sound and keeps the provider traits shared.
-        #[cfg(target_arch = "wasm32")]
-        let fetch = send_wrapper::SendWrapper::new(fetch);
-        fetch.await
+        let resp = req.send().await?;
+        if !resp.status().is_success() {
+            bail!("GET {url}: HTTP {}", resp.status());
+        }
+        Ok(resp.text().await?)
     }
 
     async fn binance_history(

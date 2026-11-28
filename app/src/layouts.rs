@@ -231,7 +231,7 @@ impl LayoutDoc {
     pub fn default_workspace(name: &str, defaults: &crate::prefs::PanelDefaults) -> LayoutDoc {
         let panes = vec![
             chart_settings("AAPL US Equity", defaults),
-            if cfg!(all(feature = "congress", not(target_arch = "wasm32"))) {
+            if cfg!(feature = "congress") {
                 PaneSettings::Feed { filter: None }
             } else {
                 PaneSettings::Curve
@@ -424,7 +424,7 @@ impl Store {
         (2..).map(|i| format!("{base} {i}")).find(|n| !self.exists(n)).expect("unbounded")
     }
 
-    /// Write a layout to an arbitrary path (a download in the browser). Returns where it went.
+    /// Write a layout to an arbitrary path. Returns where it went.
     pub fn export(&self, name: &str, to: &Path) -> Result<String> {
         let doc = self.load(name)?;
         let to = to.with_extension("toml");

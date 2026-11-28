@@ -14,8 +14,7 @@ chrono.workspace = true
 serde.workspace = true
 regex.workspace = true
 
-# Ingest and storage: desktop only (the browser build has no SQLite and can't reach the sources).
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# Ingest and storage, behind the `ingest` feature.
 thiserror = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }

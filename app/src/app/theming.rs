@@ -7,7 +7,7 @@ use std::time::Duration;
 use super::TerminalApp;
 use crate::prefs::{Density, UiFont};
 use crate::themes::{self, SYSTEM, Theme};
-use web_time::Instant;
+use std::time::Instant;
 
 impl TerminalApp {
     /// Index of the theme currently in effect.

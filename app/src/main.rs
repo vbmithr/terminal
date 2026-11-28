@@ -8,7 +8,6 @@
 mod anim;
 mod app;
 mod chart_view;
-#[cfg(not(target_arch = "wasm32"))]
 mod cli;
 mod command;
 mod congress_view;
@@ -19,22 +18,20 @@ mod layouts;
 mod markets_view;
 mod palette;
 mod prefs;
-#[cfg(all(feature = "rayforce-history", not(target_arch = "wasm32")))]
+#[cfg(feature = "rayforce-history")]
 mod rayforce_history;
 mod storage;
 mod symbol_history;
 mod theme;
 mod themes;
-#[cfg(target_arch = "wasm32")]
-mod web;
 mod widgets;
 mod worker;
 
 use app::TerminalApp;
-use web_time::Instant;
+use std::time::Instant;
 
 /// Build the terminal once eframe has a GPU: register the chart renderer, start the worker
-/// and restore the saved workspace. Shared by the desktop and browser entry points.
+/// and restore the saved workspace.
 fn create_app(
     cc: &eframe::CreationContext<'_>,
     provider: tr_data::Provider,
@@ -42,8 +39,8 @@ fn create_app(
     t0: Instant,
 ) -> Result<TerminalApp, Box<dyn std::error::Error + Send + Sync>> {
     let rs = cc.wgpu_render_state.as_ref().ok_or("Terminal requires the wgpu renderer")?;
-    // Charts read their series from storage buffers in the vertex shader. WebGL2 has none,
-    // so there chart panes keep their axes and labels but draw no series.
+    // Charts read their series from storage buffers in the vertex shader. A backend without them
+    // keeps the chart panes' axes and labels but draws no series.
     let charts = rs.adapter.get_downlevel_capabilities().flags.contains(eframe::wgpu::DownlevelFlags::VERTEX_STORAGE);
     if charts {
         rs.renderer.write().callback_resources.insert(tr_chart::gpu::ChartRenderer::new(
@@ -59,21 +56,11 @@ fn create_app(
     let mut app = TerminalApp::new(&cc.egui_ctx, worker, name);
     if !charts {
         tracing::warn!("this GPU backend has no vertex storage buffers; charts are off");
-        app.set_status(if cfg!(target_arch = "wasm32") {
-            "Charts need WebGPU. This browser fell back to WebGL2, so they are off.".into()
-        } else {
-            "This GPU backend has no vertex storage buffers, so charts are off.".into()
-        });
+        app.set_status("This GPU backend has no vertex storage buffers, so charts are off.".into());
     }
     Ok(app)
 }
 
-#[cfg(target_arch = "wasm32")]
-fn main() {
-    web::start();
-}
-
-#[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
     // `terminal cli …` answers from a shell, without the window.
     let args: Vec<String> = std::env::args().skip(1).collect();

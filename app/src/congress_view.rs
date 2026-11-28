@@ -9,7 +9,7 @@ use tr_congress::{Chamber, Party, Trade, TxType};
 use crate::theme::{self, amber, mono, muted, text, ui_font};
 use crate::worker::Profile;
 
-/// Shown instead of Congress data in the browser build, which can't fetch disclosures yet.
+/// Shown instead of Congress data in a build without the `congress` feature.
 pub const UNAVAILABLE_NOTE: &str = "Congress data is disabled in this build.";
 
 /// What a click inside a panel asks the app to do.
@@ -195,7 +195,7 @@ pub fn feed(ui: &mut Ui, trades: &[Trade], filter: &mut FeedFilter, status: &str
     header(ui, "FILED    TRADED   LAG  POLITICIAN             PTY  C  TYPE TICKER AMOUNT        OWNER    ASSET");
     let rows: Vec<&Trade> = trades.iter().filter(|t| filter.matches(t)).collect();
     if rows.is_empty() {
-        let empty = if cfg!(any(target_arch = "wasm32", not(feature = "congress"))) {
+        let empty = if cfg!(not(feature = "congress")) {
             UNAVAILABLE_NOTE
         } else {
             "No disclosures yet. Ingest runs in the background (REFRESH to force)."

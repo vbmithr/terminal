@@ -1,10 +1,6 @@
 //! Background worker. All network, optional Congress storage, indicator and LOD-pyramid work runs on a
 //! tokio runtime; the UI thread only sends [`Request`]s and drains [`Response`]s, so it
 //! never blocks.
-//!
-//! In the browser (`wasm32`) the same requests run as tasks on the page's event loop
-//! ([`tr_data::rt`]). There is no Congress ingest there, and CPU work such as
-//! indicators runs inline.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -17,7 +13,7 @@ use tr_chart::scene::{Overlay, SeriesGpu, line_ref, marker_ref};
 use tr_congress::db::{Alert, PoliticianSummary};
 use tr_congress::model::NewTradeAlert;
 use tr_congress::performance::{self, Performance, TradeReturn};
-#[cfg(all(not(target_arch = "wasm32"), feature = "congress"))]
+#[cfg(feature = "congress")]
 use tr_congress::refresh::{self, HttpSource, RefreshConfig};
 use tr_congress::{Db, Politician, Trade};
 use tr_core::indicators::registry::{Input, Plot, Tone};
@@ -214,11 +210,11 @@ pub enum Response {
     },
     Politicians(Vec<PoliticianSummary>),
     Alerts(Vec<Alert>),
-    // Only the desktop's Congress ingest raises these.
-    #[cfg_attr(any(target_arch = "wasm32", not(feature = "congress")), allow(dead_code))]
+    // Only the Congress ingest raises these.
+    #[cfg_attr(not(feature = "congress"), allow(dead_code))]
     NewAlerts(Vec<NewTradeAlert>),
     Status(String),
-    #[cfg_attr(any(target_arch = "wasm32", not(feature = "congress")), allow(dead_code))]
+    #[cfg_attr(not(feature = "congress"), allow(dead_code))]
     CongressRefreshed(String),
     Curves(Box<YieldCurves>),
     SearchHits {
@@ -231,9 +227,8 @@ pub struct Worker {
     tx: tokio::sync::mpsc::UnboundedSender<Request>,
     pub rx: mpsc::Receiver<Response>,
     /// The Rayforce front, for the interface thread's questions about what it serves.
-    #[cfg(all(feature = "rayforce-history", not(target_arch = "wasm32")))]
+    #[cfg(feature = "rayforce-history")]
     rayforce: Option<Arc<crate::rayforce_history::History>>,
-    #[cfg(not(target_arch = "wasm32"))]
     _rt: tokio::runtime::Runtime,
 }
 
@@ -242,7 +237,7 @@ type SeriesMap = HashMap<PaneId, (u64, Arc<Vec<Bar>>)>;
 
 struct Shared {
     provider: Provider,
-    #[cfg(all(feature = "rayforce-history", not(target_arch = "wasm32")))]
+    #[cfg(feature = "rayforce-history")]
     rayforce: Option<Arc<crate::rayforce_history::History>>,
     /// Authoritative bars per chart pane (history, paging and live ticks all merge here),
     /// tagged with the pane's load generation.
@@ -259,12 +254,12 @@ struct Shared {
 impl Shared {
     /// Whether the Rayforce front serves this chart's key. Its charts take no simulated live feed.
     async fn rayforce_chart(&self, symbol: &str) -> bool {
-        #[cfg(all(feature = "rayforce-history", not(target_arch = "wasm32")))]
+        #[cfg(feature = "rayforce-history")]
         return match &self.rayforce {
             Some(history) => history.serves(symbol).await,
             None => false,
         };
-        #[cfg(not(all(feature = "rayforce-history", not(target_arch = "wasm32"))))]
+        #[cfg(not(feature = "rayforce-history"))]
         {
             let _ = symbol;
             false
@@ -278,7 +273,7 @@ impl Shared {
         end: Option<i64>,
         limit: usize,
     ) -> anyhow::Result<Vec<Bar>> {
-        #[cfg(all(feature = "rayforce-history", not(target_arch = "wasm32")))]
+        #[cfg(feature = "rayforce-history")]
         if let Some(history) = &self.rayforce {
             if history.serves_at(symbol, tf).await {
                 return history.fetch(symbol, tf, end, limit).await;
@@ -291,7 +286,7 @@ impl Shared {
     /// the provider. A front that fails costs only its own keys: the failure is reported and the
     /// provider's quotes still arrive.
     async fn quotes(&self, symbols: &[String]) -> anyhow::Result<Vec<Quote>> {
-        #[cfg(all(feature = "rayforce-history", not(target_arch = "wasm32")))]
+        #[cfg(feature = "rayforce-history")]
         if let Some(history) = &self.rayforce {
             let (mut fronts, mut rest) = (Vec::new(), Vec::new());
             for symbol in symbols {
@@ -339,7 +334,7 @@ impl Shared {
     /// The Treasury curve: the Rayforce front's when one is configured, the provider's otherwise (the
     /// built-in providers have no Treasury source any more: only the demo's generated curve).
     async fn yield_curves(&self) -> anyhow::Result<YieldCurves> {
-        #[cfg(all(feature = "rayforce-history", not(target_arch = "wasm32")))]
+        #[cfg(feature = "rayforce-history")]
         if let Some(history) = &self.rayforce {
             return history.yield_curves().await;
         }
@@ -352,8 +347,7 @@ impl Shared {
     }
 }
 
-/// Where saved files live. In the browser this is the key prefix in `localStorage` (see
-/// [`crate::storage`]). The first call moves files saved under the app's old name, terminal-rs,
+/// Where saved files live. The first call moves files saved under the app's old name, terminal-rs,
 /// to the new one ([`crate::storage::migrate`]).
 pub fn data_dir() -> PathBuf {
     static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
@@ -362,9 +356,7 @@ pub fn data_dir() -> PathBuf {
         if cfg!(test) {
             return std::env::temp_dir().join(format!("tr-test-data-{}", std::process::id()));
         }
-        let parent = if cfg!(target_arch = "wasm32") {
-            PathBuf::new()
-        } else if let Some(d) = std::env::var_os("TR_DATA_DIR") {
+        let parent = if let Some(d) = std::env::var_os("TR_DATA_DIR") {
             return PathBuf::from(d);
         } else {
             let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
@@ -394,18 +386,11 @@ pub fn config_dir() -> PathBuf {
     .clone()
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn xdg_dir(var: &str, default: PathBuf) -> PathBuf {
     std::env::var_os(var).map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or(default)
 }
 
-#[cfg(target_arch = "wasm32")]
-fn xdg_dir(_var: &str, default: PathBuf) -> PathBuf {
-    default
-}
-
 impl Worker {
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn spawn(ctx: egui::Context, provider: Provider) -> anyhow::Result<Self> {
         #[cfg(feature = "congress")]
         let db = {
@@ -485,35 +470,13 @@ impl Worker {
         })
     }
 
-    /// The browser worker: tasks on the page's event loop, an empty Congress store.
-    #[cfg(target_arch = "wasm32")]
-    pub fn spawn(ctx: egui::Context, provider: Provider) -> anyhow::Result<Self> {
-        let (tx, mut req_rx) = tokio::sync::mpsc::unbounded_channel::<Request>();
-        let (out, rx) = mpsc::channel();
-        let shared = Arc::new(Shared {
-            provider,
-            series: Default::default(),
-            sources: Default::default(),
-            db: Mutex::new(Db::open_in_memory()?),
-            out,
-            ctx,
-        });
-        rt::spawn(async move {
-            while let Some(req) = req_rx.recv().await {
-                let s = shared.clone();
-                rt::spawn(async move { handle(&s, req).await });
-            }
-        });
-        Ok(Self { tx, rx })
-    }
-
     /// The keys of the front's listings whose symbol is `ticker`, from what it last said (never a
     /// request): one when the ticker names a single listing, several when it is listed on more
     /// than one venue or kind, none when the front has not said or lists none.
     pub fn front_candidates(&self, ticker: &str) -> Vec<String> {
-        #[cfg(all(feature = "rayforce-history", not(target_arch = "wasm32")))]
+        #[cfg(feature = "rayforce-history")]
         return self.rayforce.as_ref().map(|history| history.candidates(ticker)).unwrap_or_default();
-        #[cfg(not(all(feature = "rayforce-history", not(target_arch = "wasm32"))))]
+        #[cfg(not(feature = "rayforce-history"))]
         {
             let _ = ticker;
             Vec::new()
@@ -522,9 +485,9 @@ impl Worker {
 
     /// Whether the Rayforce front served this key when last asked (never a request).
     pub fn has_chart_history(&self, symbol: &str) -> bool {
-        #[cfg(all(feature = "rayforce-history", not(target_arch = "wasm32")))]
+        #[cfg(feature = "rayforce-history")]
         return self.rayforce.as_ref().is_some_and(|history| history.knows(symbol));
-        #[cfg(not(all(feature = "rayforce-history", not(target_arch = "wasm32"))))]
+        #[cfg(not(feature = "rayforce-history"))]
         {
             let _ = symbol;
             false
@@ -536,7 +499,7 @@ impl Worker {
     }
 }
 
-#[cfg(all(not(target_arch = "wasm32"), feature = "congress"))]
+#[cfg(feature = "congress")]
 async fn congress_refresh(s: &Shared) {
     s.send(Response::Status("Refreshing congressional disclosures (Senate eFD + House Clerk)…".into()));
     let source = match HttpSource::new() {
@@ -556,7 +519,7 @@ async fn congress_refresh(s: &Shared) {
 }
 
 // TODO(web proxy): Senate eFD and the House Clerk don't allow cross-origin requests.
-#[cfg(any(target_arch = "wasm32", not(feature = "congress")))]
+#[cfg(not(feature = "congress"))]
 async fn congress_refresh(s: &Shared) {
     s.send(Response::Status(crate::congress_view::UNAVAILABLE_NOTE.into()));
 }
@@ -803,14 +766,14 @@ async fn handle(s: &Arc<Shared>, req: Request) {
             s.send(Response::OrderBook { pane, symbol, ask, book });
         }
         Request::SearchFront(query) => {
-            #[cfg(all(feature = "rayforce-history", not(target_arch = "wasm32")))]
+            #[cfg(feature = "rayforce-history")]
             if let Some(history) = &s.rayforce {
                 let hits = history.hits(&query, 8).await;
                 if !hits.is_empty() {
                     s.send(Response::SearchHits { query, hits });
                 }
             }
-            #[cfg(not(all(feature = "rayforce-history", not(target_arch = "wasm32"))))]
+            #[cfg(not(feature = "rayforce-history"))]
             let _ = query;
         }
         Request::Search(query) => {
@@ -819,7 +782,7 @@ async fn handle(s: &Arc<Shared>, req: Request) {
             // hits follow, without repeating a key.
             #[allow(unused_mut)]
             let mut hits: Vec<SearchHit> = Vec::new();
-            #[cfg(all(feature = "rayforce-history", not(target_arch = "wasm32")))]
+            #[cfg(feature = "rayforce-history")]
             if let Some(history) = &s.rayforce {
                 hits = history.hits(&query, 8).await;
                 // The front answers from its cached listings, at once; the provider's search is a
@@ -929,7 +892,7 @@ async fn loaded(
 fn start_live(s: Arc<Shared>, pane: PaneId, generation: u64, symbol: String, tf: Timeframe, limit: usize) {
     let Some(mut feed) = s.provider.live(&symbol, tf) else { return };
     rt::spawn(async move {
-        let started = web_time::Instant::now();
+        let started = std::time::Instant::now();
         let mut tick = rt::interval(Duration::from_millis(250));
         let mut dirty = false;
         let mut inserted = false;
@@ -1116,7 +1079,7 @@ mod tests {
             provider: std::sync::Arc::new(tr_data::sample::SampleProvider::at(0, 10)),
             series: Default::default(),
             sources: Default::default(),
-            #[cfg(all(feature = "rayforce-history", not(target_arch = "wasm32")))]
+            #[cfg(feature = "rayforce-history")]
             rayforce: None,
             db: Mutex::new(Db::open_in_memory().unwrap()),
             out,
@@ -1195,7 +1158,7 @@ mod tests {
             provider: Arc::new(KnowsOne { known: "KNOWN US Equity" }),
             series: Default::default(),
             sources: Default::default(),
-            #[cfg(all(feature = "rayforce-history", not(target_arch = "wasm32")))]
+            #[cfg(feature = "rayforce-history")]
             rayforce: None,
             db: Mutex::new(Db::open_in_memory().unwrap()),
             out,
@@ -1226,7 +1189,7 @@ mod tests {
             provider: provider.clone(),
             series: Default::default(),
             sources: Default::default(),
-            #[cfg(all(feature = "rayforce-history", not(target_arch = "wasm32")))]
+            #[cfg(feature = "rayforce-history")]
             rayforce: None,
             db: Mutex::new(Db::open_in_memory().unwrap()),
             out,

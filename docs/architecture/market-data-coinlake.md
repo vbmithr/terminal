@@ -46,7 +46,7 @@ Terminal app ──> router / built-in providers ──> market-data interface �
 The crate names and whether extraction belongs upstream are open decisions. A separate crate
 is not a runtime plugin: Rust code still has to be compiled into and wired into the app.
 Feature-gating the native Coinlake adapter can keep its C toolchain and platform requirements out
-of default and browser builds. The current `rayforce-rs` runtime and values are single-thread
+of default builds. The current `rayforce-rs` runtime and values are single-thread
 bound; if used, a dedicated thread owns the runtime and IPC client, converts replies into owned
 Rust data, and communicates with async callers through channels. Check wire compatibility,
 timeouts, cancellation and reconnect behavior with the deployed service before selecting a

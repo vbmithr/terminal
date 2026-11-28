@@ -14,9 +14,8 @@ checkout does, **[unverified]** is an assumption nobody has checked, **[target]*
   Senate eFD pages and House Clerk PDFs every 30 minutes, against two government sites that
   publish no API and rate-limit nothing politely. One ingester is also the only way to keep the
   fetch rate low enough to stay welcome there **[repo]**.
-- The browser build has nothing. `crates/congress/src/db_web.rs` is a stub that returns empty
-  results, and neither site allows cross-origin requests, so the Congress panes are desktop-only
-  today **[repo]**.
+- Without the `ingest` feature there is nothing: `crates/congress/src/db_empty.rs` is a stub that returns empty
+  results **[repo]**.
 - Normalisation is a moving target: parser fixes, roster merges, amendment handling. Each fix
   currently only reaches rows that machine fetches afterwards. A shared store reparses once and
   serves everyone.

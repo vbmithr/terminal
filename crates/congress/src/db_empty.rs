@@ -1,7 +1,5 @@
 //! Empty store for builds without Congress ingestion. It keeps the desktop store's method signatures so callers
 //! compile unchanged.
-//!
-//! TODO(web proxy): fill this from a same-origin proxy for Senate eFD and the House Clerk.
 
 use std::path::Path;
 

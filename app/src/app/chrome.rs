@@ -922,8 +922,6 @@ fn source_chip(provider: &str) -> (&'static str, bool) {
     let n = provider.to_lowercase();
     if n == "sample" {
         ("Offline", false)
-    } else if n.contains("sample") {
-        ("Crypto live", true)
     } else {
         ("Live", true)
     }
@@ -933,9 +931,6 @@ fn provider_label(provider: &str) -> String {
     let n = provider.to_lowercase();
     if n == "sample" {
         "Offline · sample data".into()
-    } else if n.contains("sample") {
-        // The browser build (tr_data::web::WebMarkets).
-        "Live crypto from Binance and Coinbase; every other market is sample data in the browser".into()
     } else {
         format!("Live · {provider}")
     }
@@ -1000,14 +995,13 @@ mod tests {
     #[test]
     fn the_source_tooltip_names_the_provider() {
         assert_eq!(provider_label("sample"), "Offline · sample data");
-        assert!(provider_label("binance+sample").starts_with("Live crypto from Binance"));
         assert_eq!(provider_label("markets"), "Live · markets");
     }
 
     #[test]
     fn the_source_chip_says_what_is_live() {
         assert_eq!(source_chip("sample"), ("Offline", false));
-        assert_eq!(source_chip("binance+sample"), ("Crypto live", true));
+        assert_eq!(source_chip("yahoo+binance"), ("Live", true));
     }
 }
 

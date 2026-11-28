@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Regenerate the app icon from the site's logo (site/assets-src/icon.svg): app/assets/AppIcon.icns
+# Regenerate the app icon from its source (app/assets/icon.svg): app/assets/AppIcon.icns
 # for the macOS bundle and app/assets/icon.png, which the app sets as its Dock icon at runtime.
 # Needs macOS (sips, iconutil) and Google Chrome or Chromium to render the SVG; set CHROME to the
 # browser's path or command name if it isn't found.
@@ -27,7 +27,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 "$chrome" --headless=new --disable-gpu --hide-scrollbars --force-device-scale-factor=1 \
 	--default-background-color=00000000 --window-size=1024,1024 --screenshot="$tmp/icon.png" \
-	"file://$PWD/site/assets-src/icon.svg" 2>/dev/null
+	"file://$PWD/app/assets/icon.svg" 2>/dev/null
 
 set=$tmp/AppIcon.iconset
 mkdir "$set"
