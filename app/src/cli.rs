@@ -128,8 +128,8 @@ struct Row {
     venue: String,
     symbol: String,
     alias: String,
-    /// What the reference-data service describes has daily bars in the front and no intraday ones yet: an
-    /// intraday chart of it is not the front's (the app decides the same, from the listing's key).
+    /// The front has no intraday bars for it (`Listing::daily_only`, the same rule the app uses): an intraday chart
+    /// of it is not the front's.
     daily_only: bool,
     first_bar: Option<i64>,
     last_bar: Option<i64>,
@@ -180,12 +180,13 @@ async fn front_view() -> FrontView {
                 .into_iter()
                 .map(|l| {
                     let alias = l.alias().unwrap_or_default();
+                    let daily_only = l.daily_only();
                     Row {
                         id: l.id,
                         venue: l.venue,
                         symbol: l.symbol,
                         alias,
-                        daily_only: !l.key.is_empty(),
+                        daily_only,
                         first_bar: l.first_bar,
                         last_bar: l.last_bar,
                     }

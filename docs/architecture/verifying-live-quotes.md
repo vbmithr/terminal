@@ -115,12 +115,15 @@ It does not show the source of a quote; the CLI does. What the app does show:
   sparkline come from the same quotes.
 - **The status bar** shows `front quotes: ...` with the front's message when a quote could not be had from it, as in
   step 4, while the stocks keep their provider quotes.
-- **A chart** (`AAPL US EQUITY <GO>`): daily and wider timeframes are the front's, the intraday ones are the provider's
-  until the front has intraday bars for stocks. The CLI says which:
+- **A chart** (`AAPL US EQUITY <GO>`, `SPX INDEX <GO>`): daily and wider timeframes are the stored bars of the front, and
+  intraday ones are the front's too (`equotes`: Alpaca's bars for stocks, Yahoo's for indices, futures and FX), where the front
+  declares them. A Treasury yield has no intraday bars: that chart is the provider's. The CLI says which:
 
 ```sh
-terminal cli history "AAPL US Equity" 1d --limit 2     # source: rayforce front
-terminal cli history "AAPL US Equity" 5m --limit 2     # source: provider yahoo+binance
+terminal cli history "AAPL US Equity" 1d --limit 2     # source: rayforce front (stored, finalized)
+terminal cli history "AAPL US Equity" 5m --limit 2     # source: rayforce front (equotes: Alpaca, IEX volume)
+terminal cli history "SPX Index" 5m --limit 2          # source: rayforce front (equotes: Yahoo)
+terminal cli history "US10Y Govt" 5m --limit 2         # source: provider yahoo+binance
 ```
 
 - **`data.adjusted = true`** in `prefs.toml` makes a stock's daily chart use the adjusted close. It does not change

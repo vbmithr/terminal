@@ -90,6 +90,12 @@ pub struct Listing {
 }
 
 impl Listing {
+    /// Whether the front has no intraday bars for the listing: one the reference-data service describes, unless the
+    /// front declares `intraday`. The one place that decides it, for the app and the command line.
+    pub fn daily_only(&self) -> bool {
+        !self.key.is_empty() && self.intraday != Some(true)
+    }
+
     pub fn reference(&self) -> ListingRef {
         ListingRef { venue: self.venue.clone(), symbol: self.symbol.clone() }
     }
@@ -189,11 +195,7 @@ impl Served {
         let keys = rows.iter().filter_map(|row| row.alias().map(|alias| (alias, row.reference()))).collect();
         let kinds = rows.iter().filter_map(|row| row.alias().map(|alias| (alias, row.kind.clone()))).collect();
         // Daily only: a listing the reference-data service describes, unless the front says it has intraday bars.
-        let daily = rows
-            .iter()
-            .filter(|row| !row.key.is_empty() && row.intraday != Some(true))
-            .filter_map(Listing::alias)
-            .collect();
+        let daily = rows.iter().filter(|row| row.daily_only()).filter_map(Listing::alias).collect();
         let live = rows
             .iter()
             .filter(|row| row.quotes.unwrap_or_else(|| is_live_kind(&row.kind)))

@@ -12,8 +12,9 @@ Terminal asks one address, the Rayforce front on `arjuna` (`10.0.0.1:5017`). It 
 1-minute archive), Treasury yields, indices, futures and FX (Yahoo's daily bars), and 38 ETFs and stocks (daily bars as
 traded, with the adjusted close beside them). Stocks and ETFs are also quoted live (Alpaca's IEX feed, through the
 `equotes` service). Everything that can run on `arjuna` does, from two Arch packages (`rftp`, `equotes`). Only IH, the
-instrument handler, stays on the laptop (`sita`), because building it on `arjuna` is too slow. Intraday charts and the
-quotes of everything but yields and stocks are still the built-in providers'.
+instrument handler, stays on the laptop (`sita`), because building it on `arjuna` is too slow. Since 2026-11-28 the front
+also serves intraday bars for stocks, indices, futures and FX, and live quotes for indices, futures and FX (Yahoo's, through
+`equotes`); a yield's intraday chart and the crypto quotes are still the built-in providers'.
 
 ## What runs by itself, and what can go stale
 
@@ -58,9 +59,10 @@ in the four repositories. The earlier commits of `rftp` and `equotes` are on Git
 ## Decisions still open
 
 1. **Terminal's own Alpaca provider** (`crates/data/src/alpaca.rs`, intraday and daily bars when keys are set in the
-   environment). It cannot go until the front serves **intraday** bars for stocks: then delete it, the keys on the
-   Terminal machine, and the routing in `markets.rs`. Removing it now is possible (intraday would fall to Yahoo, which is
-   unofficial and rate-limited) but loses the supported source.
+   environment). The front now serves intraday bars for stocks (Alpaca's, through `equotes`), so it can go: delete it, the keys
+   on the Terminal machine, and the routing in `markets.rs`. Two differences to accept first: the front's intraday volume is
+   IEX's own (a few per cent of the market's), and a chart of a stock no longer works if `equotes` is away (no provider
+   fallback for a key the front declares intraday).
 2. **IH on `arjuna`.** Decided to leave it on the laptop. If it ever moves, the choices are a second, front-only IH on
    `arjuna` with its own database (the front does not use instrument ids), or the production IH itself (its database is
    the identity registry the FHV2 workers resolve against: a migration with FHV2 repointed, the riskiest option).
@@ -68,10 +70,7 @@ in the four repositories. The earlier commits of `rftp` and `equotes` are on Git
 
 ## Next steps, in order
 
-1. **Intraday bars for stocks and ETFs in the front.** A loader that fetches Alpaca's 1-minute bars into an `EQ/1m` database
-   (the bars service already rolls minutes up to hours), and a way for the front to say which resolutions a listing has:
-   Terminal today treats everything the reference data describes as daily only (`serves_at` in `rayforce_history.rs`).
-   Then delete Terminal's Alpaca provider. Medium.
+1. **Delete Terminal's Alpaca provider** (decision 1 above): the front's intraday bars replace it.
 2. **Show what the front already sends**: bid, ask, sizes, the session's open, high and low, and the volume (the free feed's
    volume is IEX's own, a few per cent of the market's, and must say so). The data is in `front_quotes`; Terminal's quote
    type does not carry it. Small to medium, mostly UI.

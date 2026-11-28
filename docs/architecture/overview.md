@@ -58,9 +58,9 @@ kind (`BTCUSDT BFU Perp`). The kind of a listing, not its symbol, decides how it
 | Data | History | Quote | Intraday charts |
 |---|---|---|---|
 | **Crypto perpetuals** (BFU) | the front, at every timeframe: Coinlake's 1-minute archive, rolled up | provider | the front |
-| **Treasury yields** (`US10Y Govt`...) | the front, daily and wider | the front: the newest daily close; also the curve | provider (Yahoo) |
-| **Indices, futures, FX** (`SPX Index`, `CL1 Comdty`, `EURUSD Curncy`) | the front, daily and wider (Yahoo's bars from 1927, loaded daily) | provider | provider |
-| **ETFs and stocks** (`SPY US Equity`) | the front, daily and wider: the unadjusted close, with the adjusted one beside it | the front: live, last trade against the previous close (`front_quotes`, Alpaca's IEX feed); the provider if the front cannot | provider |
+| **Treasury yields** (`US10Y Govt`...) | the front, daily and wider | the front: the newest daily close; also the curve | provider (Yahoo): the front declares no intraday bars for them |
+| **Indices, futures, FX** (`SPX Index`, `CL1 Comdty`, `EURUSD Curncy`) | the front, daily and wider (Yahoo's bars from 1927, loaded daily) | the front: live, from Yahoo through `equotes` (no bid or ask) | the front: Yahoo's bars through `equotes`, not stored |
+| **ETFs and stocks** (`SPY US Equity`) | the front, daily and wider: the unadjusted close, with the adjusted one beside it | the front: live, last trade against the previous close (`front_quotes`, Alpaca's IEX feed); the provider if the front cannot | the front: Alpaca's bars through `equotes`, as traded (IEX volume), not stored |
 | **Everything else** (news, options, Congress trades, Hyperliquid and the trading) | not through the front: their own services ([congress-service.md](congress-service.md), [trading-hyperliquid.md](trading-hyperliquid.md)) | | |
 
 Three rules explain the table:
@@ -95,7 +95,7 @@ stands and where to resume is in [next-steps.md](next-steps.md).
 
 ## What is left
 
-- Intraday charts and quotes for indices, futures, FX and crypto are still the providers'; the live path for crypto
+- Crypto quotes are still the providers'; the live path for crypto
   (Aeron, a tickerplant) exists on the backend side but the front does not serve from it yet (phases 3 to 5).
 - Terminal's built-in catalog and the dropdown's Yahoo search go once the front lists and quotes everything they
   cover; then the data crate's providers shrink to a client of the front, the sample data and the demo mode.
