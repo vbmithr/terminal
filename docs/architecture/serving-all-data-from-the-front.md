@@ -1,5 +1,9 @@
 # Serving all market data from the front
 
+The big picture, from Terminal's side, is in [overview.md](overview.md), and what is behind the front (repositories,
+services, machines, why it is cut this way) in [backends.md](backends.md). This document is the plan and the dated
+log of how it got there.
+
 Status: plan, written 2026-11-26. It records what exists, what a security is, the phases that
 retire the Rust data adapters, and the decisions still open. Phases 1 and 2 describe work not
 yet done.
@@ -311,13 +315,39 @@ Each phase is shippable and names what it lets us delete.
    with a coarser interval (about one bar a quarter for the oldest years, whatever `interval=1d` says), so the
    loader asks explicit periods and refuses a series that is not daily; and an instrument Yahoo has no history for
    must fail the run, not vanish.
-   *Running on arjuna (2026-11-28):* the bars service, the reference-data service, the front and the two daily
-   loaders run there as user units (`ocaml/src/rftp/deploy/`), 96 listings served over WireGuard, `check.sh`
-   passing but for IH, which listens on the laptop's loopback and so is unreachable from there: crypto keys
-   have no front key until IH is bound to a private address (or moves). Terminal still points at the laptop's front.
-   *Left:* the dropdown's Yahoo search and Terminal's catalog can go once ETFs and stocks have listings (the next
-   universe, with the adjustments question); a live feed for quotes (phase 3); IH on a private address or on arjuna;
-   linger on arjuna (needs a privileged `loginctl enable-linger`) so its services outlive a login.
+   *Running on arjuna (2026-11-28):* the bars service, the reference-data service, the front and the daily
+   loaders run there as user units (`ocaml/src/rftp/deploy/`), served over WireGuard, and Terminal's
+   `data.rayforce` is `10.0.0.1:5017`. IH still runs on the laptop (the installed `deepmarker-ih` service) and
+   listens on all interfaces (`bind` in its `[rayforce]` section, which defaults to loopback); the front on arjuna
+   reads it at `10.0.0.3:5018`, and keeps its last answer while IH is away (not yet tried with the laptop off).
+   *Equities slice done (2026-11-28, dm uncommitted, Terminal uncommitted):* the `EQ` universe (`refdata/eq.csv`:
+   the catalog's 20 ETFs and 18 stocks, key `US Equity`, so a listing is `AAPL US Equity`) and `loaders/yahoo
+   --venue EQ`: 264,214 daily bars from 1962. Yahoo's own prices and volumes are *split-adjusted* (AAPL's close on
+   2020-08-28 reads 124.81, it traded at 499.23), so the loader undoes the splits its chart reports and stores
+   the prices as traded; the ninth column `adj_close` is Yahoo's adjusted close (splits and dividends). The bars
+   service answers `adj_close` beside `close` (stored, and rolled up like the close), and the front passes it
+   through. An adjusted close changes for the whole past whenever a dividend is paid, so the EQ database is
+   *replaced* by every load (`run.sh -R`: built beside the old one, swapped in, the old kept as `1d.old`) and
+   `eq-load.timer` does it daily at 23:30 UTC. Adjustment is the request's, not the identity's: Terminal's
+   `data.adjusted` (default false) makes a front-served bar's close its adjusted close, with open, high and low
+   scaled by the same factor and the volume left as traded. Checked against known facts: AAPL 499.23 and 46.9M
+   shares on 2020-08-28, TSLA 891.29 before its 3:1 split, NVDA 1209.98 before its 10:1.
+   *Live equity quotes (2026-11-28, Terminal uncommitted; rftp and equotes pushed):* a standalone service, `equotes`
+   (OCaml, repository `deepmarker/equotes`: Alpaca's snapshots every few seconds, held in memory, served over Rayforce
+   IPC, the free IEX feed), outside the deepmarker crypto path entirely: no Aeron, no DBN, no tickerplant, no IH. The
+   front reads it (`front_quotes refs`, in the `rftp` repository, `deepmarker/rftp`), and Terminal asks the front: the
+   quote of an ETF or a stock (the listing's kind, not its symbol) is the last trade against the previous session's
+   close, with the sparkline from the stored daily closes; a stock the front cannot quote (the service away, the
+   symbol not held, no trade yet) falls back to the provider, a yield has none. The IEX volume is not the market's
+   (about 3% of it) and the quotes' bid and ask are thin and stale after the close, so the front gives the last trade
+   and the times and leaves staleness to the client. Checked live against the real feed: AAPL 358.68 against a previous
+   close of 355.58 (+0.87%), SPY +1.62%, through the front. Deployed on arjuna on 2026-11-28 from the `rftp` and `equotes` Arch packages (lingering enabled there), and checked from
+   Terminal with its real configuration.
+   *Left:* the dropdown's Yahoo search and Terminal's catalog go once equities have live quotes (a live feed:
+   phase 3), since a daily close shown as the price all day would be stale, and once the universe is wider than
+   the catalog's 38 (the same loader, a longer `eq.csv`); IH on arjuna, not the laptop (building it there is slow:
+   `async_ssl` needs the OpenSSL 4 patch, branch `openssl-4` of the `vbmithr/async_ssl` fork); linger on arjuna
+   (needs a privileged `loginctl enable-linger`) so its services outlive a login.
 7. **Delete the providers of `tr-data`.** The trait shrinks to a client of the front; sample
    data stays for tests and the explicit demo mode.
 
