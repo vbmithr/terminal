@@ -90,7 +90,8 @@ Three rules explain the table:
 Nothing is made up anywhere on the path: a part a source does not report is null, a missing bar is a gap, and an
 empty answer is empty.
 
-To check any of this from Terminal (the CLI and the app), see [verifying-live-quotes.md](verifying-live-quotes.md).
+To check any of this from Terminal (the CLI and the app), see [verifying-live-quotes.md](verifying-live-quotes.md). Where it
+stands and where to resume is in [next-steps.md](next-steps.md).
 
 ## What is left
 

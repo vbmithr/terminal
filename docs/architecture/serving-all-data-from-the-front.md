@@ -1,7 +1,8 @@
 # Serving all market data from the front
 
 The big picture, from Terminal's side, is in [overview.md](overview.md), and what is behind the front (repositories,
-services, machines, why it is cut this way) in [backends.md](backends.md). This document is the plan and the dated
+services, machines, why it is cut this way) in [backends.md](backends.md); where it stands and where to resume is in
+[next-steps.md](next-steps.md). This document is the plan and the dated
 log of how it got there.
 
 Status: plan, written 2026-11-26. It records what exists, what a security is, the phases that
