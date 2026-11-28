@@ -1,6 +1,10 @@
 //! Terminal: a keyboard-driven, Bloomberg-style market terminal with GPU charts and
 //! congressional (STOCK Act) trade tracking.
 
+// The auto-trait check of the renderer stored in egui's callback resources walks wgpu's nested types past the
+// default limit (a future-incompatibility warning otherwise).
+#![recursion_limit = "256"]
+
 mod anim;
 mod app;
 mod chart_view;

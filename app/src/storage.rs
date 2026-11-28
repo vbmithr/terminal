@@ -271,10 +271,6 @@ mod imp {
         std::fs::remove_file(path)
     }
 
-    pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
-        std::fs::rename(from, to)
-    }
-
     /// Write a file the user exports. Returns where it went, for the status line.
     pub fn export(path: &Path, bytes: &[u8]) -> io::Result<String> {
         write_atomic(path, bytes)?;
@@ -387,11 +383,6 @@ mod imp {
         store()?.remove_item(&key(path)).map_err(|_| io::Error::other("browser storage refused the delete"))
     }
 
-    pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
-        write_atomic(to, &read(from)?)?;
-        remove(from)
-    }
-
     /// Download the exported file under its file name. Returns where it went, for the status line.
     pub fn export(path: &Path, bytes: &[u8]) -> io::Result<String> {
         use wasm_bindgen::JsCast;
@@ -435,7 +426,8 @@ mod tests {
         assert!(exists(&a));
         assert_eq!(list(&dir.join("sub")), vec![a.clone()]);
         let b = dir.join("sub/b.json");
-        rename(&a, &b).unwrap();
+        write_atomic(&b, &read(&a).unwrap()).unwrap();
+        remove(&a).unwrap();
         assert!(!exists(&a));
         assert_eq!(read(&b).unwrap(), b"{}");
         remove(&b).unwrap();
