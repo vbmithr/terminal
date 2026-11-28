@@ -74,7 +74,7 @@ gets the native title bar with traffic lights, window vibrancy behind the sideba
   strikes; offline mode shows a flagged simulated chain.
 - **Markets** — `WEI` world markets (Americas/EMEA/Asia-Pacific indices, futures, Treasuries, FX,
   crypto and commodities with sparklines), `GC` US Treasury yield curve (now vs 1M and 1Y ago,
-  2s10s / 3m10y / 5s30s), **news** (`AAPL CN`; Yahoo headlines, CoinDesk for crypto) and
+  2s10s / 3m10y / 5s30s), **news** (`AAPL CN`; Yahoo headlines, none for crypto) and
   **order book** depth (`BTCUSD CRNCY OB`; live Binance book, Coinbase fallback; markets without a
   free public book show a clearly marked simulation).
 - **Market data behind a trait** (`tr_data::MarketData`), routed per asset class to free sources:
@@ -235,7 +235,7 @@ Every push to `master` builds it and deploys it with the site to
 What the browser build can and can't do yet:
 
 - Crypto is live, because Binance and Coinbase allow cross-origin requests. History, quotes and
-  order books come from them. Yahoo, Treasury.gov and CoinDesk don't allow them, so every
+  order books come from them. Yahoo and Treasury.gov don't allow them, so every
   other market shows sample data and the toolbar says "Crypto live". A same-origin proxy can fix
   that later.
 - Live ticks need the Rayforce service, which is desktop-only, so the browser build has none.

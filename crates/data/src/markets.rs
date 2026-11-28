@@ -113,8 +113,8 @@ impl MarketData for Markets {
     async fn news(&self, symbol: Option<&str>) -> Result<Vec<NewsItem>> {
         let q = match symbol.map(security) {
             Some(sec) => match sec.class {
-                // Yahoo has no crypto headlines; use CoinDesk's feed.
-                AssetClass::Crypto => return self.crypto.news(&sec).await,
+                // Yahoo has no crypto headlines, and there is no other built-in source: none.
+                AssetClass::Crypto => return Ok(Vec::new()),
                 // A linked perp shares its underlying's headlines.
                 AssetClass::Perp => match tr_core::perps::link_for(&sec.ticker) {
                     Some(l) => yahoo_symbol(&security(l.underlying)),

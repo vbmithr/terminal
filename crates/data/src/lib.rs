@@ -25,7 +25,6 @@
 pub mod crypto;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod markets;
-pub mod rss;
 pub mod rt;
 pub mod sample;
 #[cfg(not(target_arch = "wasm32"))]

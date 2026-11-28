@@ -369,8 +369,7 @@ impl TerminalApp {
             para(
                 ui,
                 "Crypto: Binance (Coinbase fallback) · Treasuries: the Rayforce front · FX, indices, futures, \
-                 ETFs and stocks: Yahoo · News: Yahoo and \
-                 CoinDesk · Congress: Senate eFD and House Clerk. TR_PROVIDER=sample runs offline.",
+                 ETFs and stocks: Yahoo · News: Yahoo (none for crypto) · Congress: Senate eFD and House Clerk. TR_PROVIDER=sample runs offline.",
             );
             ui.add_space(dp(12.0));
         });

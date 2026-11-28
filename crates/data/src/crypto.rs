@@ -261,14 +261,6 @@ impl CryptoProvider {
         Ok(crate::clip(out, None, limit))
     }
 
-    /// Crypto headlines from CoinDesk, narrowed to the asset when it is mentioned.
-    pub async fn news(&self, sec: &Security) -> Result<Vec<crate::NewsItem>> {
-        let items = crate::rss::parse_rss(&self.get(crate::rss::COINDESK, &[]).await?, "CoinDesk")?;
-        let base = sec.ticker.trim_end_matches("USD").trim_end_matches("USDT");
-        let name = sec.name().unwrap_or(base).split(['/', ' ']).next().unwrap_or(base).to_string();
-        Ok(crate::rss::filter_relevant(items, &[base, &name]))
-    }
-
     /// Order book snapshot: Binance first, Coinbase as fallback.
     pub async fn order_book(&self, key: &str, sec: &Security, depth: usize) -> Result<crate::OrderBook> {
         let limit = [5, 10, 20, 50, 100, 500].into_iter().find(|&l| l >= depth).unwrap_or(500);
