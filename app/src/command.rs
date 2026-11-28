@@ -1,6 +1,6 @@
-//! Bloomberg-style command line: `<SECURITY> [<FUNCTION> args] <GO>`.
+//! Bloomberg-style command line: `<SECURITY> [<FUNCTION> args]`, run with Enter.
 //!
-//! Examples: `AAPL`, `AAPL US EQUITY <GO>`, `5`, `1W`, `RSI`, `SMA 50`, `ICHIMOKU`, `IND MOMENTUM`,
+//! Examples: `AAPL`, `AAPL US EQUITY`, `5`, `1W`, `RSI`, `SMA 50`, `ICHIMOKU`, `IND MOMENTUM`,
 //! `CMP MSFT`, `AAPL CONG`, `CONG`, `POL PELOSI`, `TRACK PELOSI`, `LAYOUT 4`, `FIB`, `HELP`.
 //! Hyperliquid HIP-3 perps go by their venue key (`xyz:AAPL`), and `AAPL PERP` opens the perp
 //! linked to a security.
@@ -268,7 +268,7 @@ fn parse_function(head: &str, rest: &[&str]) -> Option<Function> {
 
 /// Parse one command line. Returns `None` for empty or unrecognised input.
 pub fn parse(input: &str) -> Option<Command> {
-    let tokens: Vec<&str> = input.split_whitespace().filter(|t| !t.eq_ignore_ascii_case("<GO>")).collect();
+    let tokens: Vec<&str> = input.split_whitespace().collect();
     let (&head, rest) = tokens.split_first()?;
     // `<TICKER> <YELLOW KEY>` is always a security, even if the ticker spells a function, and so is
     // `<TICKER> <VENUE> <KEY>`, an instrument on an exchange (`BTCUSDT BFU Perp`).
@@ -291,7 +291,7 @@ pub fn parse(input: &str) -> Option<Command> {
 /// `1000PEPEUSDT`), upper-cased: not a function, not a catalog listing, and shaped like a venue's
 /// symbol. Whether the front lists it is for the front's own listings to say.
 pub fn bare_exchange_symbol(input: &str) -> Option<String> {
-    let tokens: Vec<&str> = input.split_whitespace().filter(|t| !t.eq_ignore_ascii_case("<GO>")).collect();
+    let tokens: Vec<&str> = input.split_whitespace().collect();
     let [word] = tokens.as_slice() else {
         return None;
     };
@@ -308,7 +308,7 @@ pub fn bare_exchange_symbol(input: &str) -> Option<String> {
 /// One-line live interpretation of partially typed input, shown under the command line.
 pub fn hint(input: &str) -> String {
     match parse(input) {
-        None if input.trim().is_empty() => "Type a ticker and press <GO> (Enter).  HELP for functions.".into(),
+        None if input.trim().is_empty() => "Type a ticker and press Enter.  HELP for functions.".into(),
         None => "Unrecognised command".into(),
         Some(Command::Symbol(s)) => {
             let badge = tr_core::perps::is_perp(&s).then(|| tr_core::perps::badge(&s));
@@ -408,7 +408,7 @@ mod tests {
     fn symbols() {
         let sym = |s: &str| Some(Command::Symbol(s.into()));
         assert_eq!(parse("aapl"), sym("AAPL US Equity"));
-        assert_eq!(parse("AAPL US EQUITY <GO>"), sym("AAPL US Equity"));
+        assert_eq!(parse("AAPL US EQUITY"), sym("AAPL US Equity"));
         assert_eq!(parse("brk/b"), sym("BRK.B US Equity"));
         assert_eq!(parse("BTCUSD <CRNCY>"), sym("BTCUSD Curncy"));
         assert_eq!(parse("EURUSD <CRNCY>"), sym("EURUSD Curncy"));
@@ -429,7 +429,7 @@ mod tests {
     #[test]
     fn a_bare_word_that_could_be_an_exchange_symbol() {
         assert_eq!(bare_exchange_symbol("btcusdt"), Some("BTCUSDT".into()));
-        assert_eq!(bare_exchange_symbol("BTCUSDT <GO>"), Some("BTCUSDT".into()));
+        assert_eq!(bare_exchange_symbol("  BTCUSDT  "), Some("BTCUSDT".into()));
         assert_eq!(bare_exchange_symbol("1000PEPEUSDT"), Some("1000PEPEUSDT".into()), "no equity ticker starts so");
         assert_eq!(bare_exchange_symbol("BTCUSDT_260626"), Some("BTCUSDT_260626".into()));
         // Functions, catalog listings and anything with more than one word are not asked of the front.
@@ -446,7 +446,7 @@ mod tests {
     fn instruments_on_a_venue() {
         let sym = |s: &str| Some(Command::Symbol(s.into()));
         assert_eq!(parse("BTCUSDT BFU Perp"), sym("BTCUSDT BFU Perp"));
-        assert_eq!(parse("btcusdt bfu perp <GO>"), sym("BTCUSDT BFU Perp"));
+        assert_eq!(parse("btcusdt bfu perp"), sym("BTCUSDT BFU Perp"));
         assert_eq!(parse("BTCUSDT BIN Curncy"), sym("BTCUSDT BIN Curncy"));
         assert_eq!(parse("BTCUSDT BIN <CRNCY>"), sym("BTCUSDT BIN Curncy"));
         assert_eq!(parse("BTCUSDT_260626 BFU Fut"), sym("BTCUSDT_260626 BFU Fut"));
@@ -556,7 +556,7 @@ mod tests {
 
     #[test]
     fn symbol_with_function() {
-        assert_eq!(parse("NVDA CONG <GO>"), Some(Command::SymbolFunction("NVDA US Equity".into(), Function::Congress)));
+        assert_eq!(parse("NVDA CONG"), Some(Command::SymbolFunction("NVDA US Equity".into(), Function::Congress)));
         assert_eq!(
             parse("BTCUSD CRNCY 5"),
             Some(Command::SymbolFunction("BTCUSD Curncy".into(), Function::Timeframe(Timeframe::M5)))
@@ -575,7 +575,7 @@ mod tests {
     fn hip3_perps() {
         let sym = |s: &str| Some(Command::Symbol(s.into()));
         assert_eq!(parse("xyz:aapl"), sym("xyz:AAPL"));
-        assert_eq!(parse("XYZ:AAPL <GO>"), sym("xyz:AAPL"));
+        assert_eq!(parse("XYZ:AAPL"), sym("xyz:AAPL"));
         assert_eq!(parse("aapl"), sym("AAPL US Equity"), "a ticker is still the listed stock");
         assert_eq!(
             parse("xyz:AAPL 5"),

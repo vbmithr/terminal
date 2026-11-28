@@ -228,7 +228,7 @@ impl TerminalApp {
             ui.label(RichText::new("Commands & Hotkeys").font(ui_font(19.0)).color(text()));
             para(
                 ui,
-                "Type anywhere to start a command: <SECURITY> [<FUNCTION>] then Enter (<GO>). Matches across \
+                "Type anywhere to start a command: <SECURITY> [<FUNCTION>] then Enter. Matches across \
                  every asset class appear as you type; Up/Down or Tab (Shift+Tab back) selects, Right completes. Shift+Enter opens the \
                  security in a new tab beside the current one instead of replacing it, and Alt+Left and \
                  Alt+Right step the focused pane back and forward through the symbols it showed. Ctrl+PageDown \

@@ -1,6 +1,6 @@
 # Goal: terminal-rs, a Bloomberg-style trading terminal with congressional trades
 
-Build a fast, keyboard-driven market terminal: TradingView-level charting with a Bloomberg Terminal look (black background, amber/green monospace, dense tiled panels, a command line like `AAPL <GO>`).
+Build a fast, keyboard-driven market terminal: TradingView-level charting with a Bloomberg Terminal look (black background, amber/green monospace, dense tiled panels, a command line like `AAPL`).
 
 ## Research (REA)
 Use REA on tradingview.com (website mode) to study chart UX: interactions, drawing tools, indicators, layouts, hotkeys, data streaming. Notes go in docs/analysis/. Study behaviour only; never copy proprietary code or assets.

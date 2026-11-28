@@ -115,7 +115,7 @@ It does not show the source of a quote; the CLI does. What the app does show:
   sparkline come from the same quotes.
 - **The status bar** shows `front quotes: ...` with the front's message when a quote could not be had from it, as in
   step 4, while the stocks keep their provider quotes.
-- **A chart** (`AAPL US EQUITY <GO>`, `SPX INDEX <GO>`): daily and wider timeframes are the stored bars of the front, and
+- **A chart** (type `AAPL US EQUITY` or `SPX INDEX` and press Enter): daily and wider timeframes are the stored bars of the front, and
   intraday ones are the front's too (`equotes`: Alpaca's bars for stocks, Yahoo's for indices, futures and FX), where the front
   declares them. A Treasury yield has no intraday bars: that chart is the provider's. The CLI says which:
 

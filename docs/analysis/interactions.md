@@ -39,7 +39,7 @@
   crosshair, falling back to the last bar.
 - Draw volume as an overlay in the bottom ~20% of the price pane by default.
 - Last-price line + coloured price-scale tag; time-axis label density chosen from pixel spacing.
-- Quick ranges bar with the same range→interval pairing; implemented as commands too (`5D <GO>`).
+- Quick ranges bar with the same range→interval pairing; implemented as commands too (`5D`).
 - Gestures: wheel = zoom about cursor, drag = pan, drag price axis = price stretch, double-click axis = auto,
   `Alt+R` reset, arrows pan by one bar, `Ctrl+↑/↓` zoom. All handled on the UI thread with O(visible) work;
   bar geometry is uploaded to the GPU once per data change, and pan/zoom only changes a uniform.

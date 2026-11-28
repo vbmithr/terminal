@@ -664,7 +664,7 @@ impl TerminalApp {
             cmd_history: Vec::new(),
             cmd_hist_pos: None,
             focus_cmd: true,
-            status: "Ready. Type a ticker and press <GO> (Enter). F1 for help.".into(),
+            status: "Ready. Type a ticker and press Enter. F1 for help.".into(),
             toasts: Vec::new(),
             latest: Vec::new(),
             politicians: Vec::new(),

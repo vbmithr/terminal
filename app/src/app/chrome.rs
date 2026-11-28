@@ -323,7 +323,7 @@ impl TerminalApp {
         // A small "GO" key cap at the trailing edge, Bloomberg-style. It lights up once
         // there is something to run and presses in on a click or Enter.
         let go = Rect::from_center_size(pos2(field.right() - 18.0, field.center().y), vec2(28.0, 15.0));
-        let go_resp = ui.interact(go, id.with("go"), Sense::click()).on_hover_text("<GO> (Enter)");
+        let go_resp = ui.interact(go, id.with("go"), Sense::click()).on_hover_text("Run the command (Enter)");
         let now = ui.input(|i| i.time);
         let entered = ui.ctx().data(|d| d.get_temp::<f64>(id.with("go-entered"))).is_some_and(|t| now - t < 0.09);
         let held = go_resp.is_pointer_button_down_on() || entered;

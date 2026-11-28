@@ -38,9 +38,8 @@
 
 ## terminal-rs implications
 
-- The Bloomberg command line is the primary input. Grammar: `<SYMBOL> [<FUNCTION>] <GO>` where `<GO>` is
-  Enter, e.g. `AAPL <GO>`, `AAPL CONG <GO>` (congress trades for AAPL), `5 <GO>` (interval), `1W <GO>`,
-  `RSI <GO>`, `CMP MSFT <GO>`, `POL Pelosi <GO>`, `LAYOUT 4 <GO>`.
+- The Bloomberg command line is the primary input. Grammar: `<SYMBOL> [<FUNCTION>]`, run with Enter, e.g. `AAPL`, `AAPL CONG` (congress trades for AAPL), `5` (interval), `1W`,
+  `RSI`, `CMP MSFT`, `POL Pelosi`, `LAYOUT 4`.
 - With focus on a chart, a letter or digit starts typing into the command line (same as TradingView's
   type-to-search); a live hint under the line interprets the input ("5 minutes", "Apple Inc").
 - Tiling: presets for 1, 2 (cols/rows), 3, 4 (2×2) and 6 (3×2) panes; any pane can hold a chart or a

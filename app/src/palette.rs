@@ -46,7 +46,7 @@ impl Kind {
 /// What picking an item does.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Target {
-    /// Run a command line, exactly as if typed and sent with <GO>.
+    /// Run a command line, exactly as if typed and run with Enter.
     Run(String),
     /// Run a rebindable action.
     Hotkey(Action),

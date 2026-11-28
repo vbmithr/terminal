@@ -37,7 +37,7 @@ Labels used in every note:
 
 1. **Typing anywhere is a command.** A letter opens symbol search pre-filled with it; a digit opens an
    interval entry pre-filled with it (`5` → "5 minutes"), Enter applies. This maps directly onto a
-   Bloomberg-style command line (`AAPL <GO>`, `5 <GO>`).
+   Bloomberg-style command line (`AAPL`, `5`, each run with Enter).
 2. **Small initial window, page on demand.** The chart requests 300 bars, then streams deltas. Our
    provider trait fetches a bounded window and pages history when the viewport nears the left edge.
 3. **Everything on the chart is a "series" or "study"** sharing one time index; studies are computed

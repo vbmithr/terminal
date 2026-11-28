@@ -1,7 +1,7 @@
 # Terminal
 
 A fast, keyboard-driven market terminal in pure Rust: TradingView-class GPU charting with a
-Bloomberg Terminal look (dense tiled panes, monospace numbers, a command line like `AAPL <GO>`)
+Bloomberg Terminal look (dense tiled panes, monospace numbers, a command line like `AAPL`)
 across **stocks, ETFs, indices, FX, crypto, US Treasuries, futures/commodities and options**,
 plus **congressional trade tracking ingested directly from the official STOCK Act disclosure
 systems**. Native compact UI, themes from Bloomberg amber
@@ -43,7 +43,7 @@ gets the native title bar with traffic lights, window vibrancy behind the sideba
   known tickers. A built-in catalog covers ~120 instruments (regional indices, equity index futures,
   energy/metals/grains, the full Treasury curve, majors and crosses, top crypto, popular ETFs and
   large caps); anything else resolves by convention.
-- **Command line and search** — `<SECURITY> [<FUNCTION>] <GO>` (Enter is `<GO>`); typing anywhere
+- **Command line and search** — `<SECURITY> [<FUNCTION>]`, run with Enter; typing anywhere
   starts a command, with a live interpretation underneath (`5` → "Interval 5 minutes") and symbol
   matches across all asset classes (catalog instantly, plus Yahoo search after a short pause);
   ↑/↓, Tab, Enter; history with ↑/↓. `SECF gold cmdty` opens a full search panel.
@@ -285,7 +285,7 @@ Settings › Hotkeys. On Linux and Windows ⌘ is Ctrl and ⌥ is Alt.
 
 | Command | Action |
 |---|---|
-| `AAPL` · `AAPL US EQUITY <GO>` | load a security in the focused chart |
+| `AAPL` · `AAPL US EQUITY` | load a security in the focused chart |
 | `BTCUSD <CRNCY>` · `EURUSD <CRNCY>` · `US10Y <GOVT>` · `CL1 <CMDTY>` · `SPX <INDEX>` | other asset classes |
 | `5` `1H` `D` `1W` `1M` · `YTD` `5Y` `ALL` | interval · quick range |
 | `RSI` `MACD` `SMA 200` `BB 20 2.5` · `IND` `IND VOLUME` · `CLEAR` | toggle any of the 151 indicators (optional parameters) · indicator picker · remove all |
@@ -353,7 +353,7 @@ Measured on Linux with Mesa **llvmpipe (a CPU software rasterizer)** — a real 
   `cargo bench -p tr-chart --bench frame`.
 - **In the app** (F12 readout, interactive wheel-zoom + drag): UI CPU ≈ 0.2 ms per frame, 118 fps.
   To try a million bars interactively:
-  `TR_PROVIDER=sample TR_SAMPLE_BARS=1000000 TR_HISTORY_LIMIT=1000000 TR_FPS=1 cargo run --release`, then `1 <GO>`.
+  `TR_PROVIDER=sample TR_SAMPLE_BARS=1000000 TR_HISTORY_LIMIT=1000000 TR_FPS=1 cargo run --release`, then type `1` and press Enter.
   With all 1M one-minute bars visible on llvmpipe under Xvfb the app measured UI CPU 0.36 ms and
   76 fps for the whole window (software rasterization and presentation bound; the chart pass itself
   is the benchmark above).
