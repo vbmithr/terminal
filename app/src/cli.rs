@@ -140,10 +140,13 @@ struct Row {
 enum FrontView {
     /// No `data.rayforce`, or a build without the client.
     NotConfigured,
+    // Built only when the Rayforce client is (`rayforce-history`); other builds are always `NotConfigured`.
+    #[cfg_attr(not(feature = "rayforce-history"), allow(dead_code))]
     Down {
         address: String,
         error: String,
     },
+    #[cfg_attr(not(feature = "rayforce-history"), allow(dead_code))]
     Up {
         address: String,
         rows: Vec<Row>,
