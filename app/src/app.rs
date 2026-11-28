@@ -362,8 +362,6 @@ pub struct Pane {
     pub id: PaneId,
     pub kind: PaneKind,
     pub link: Option<Link>,
-    /// User-chosen tab title.
-    pub title: Option<String>,
     /// Set while popped out into its own window.
     pub window: Option<WindowGeometry>,
     /// The symbols this pane showed before the one it shows, for Alt+Left and Alt+Right.
@@ -371,8 +369,9 @@ pub struct Pane {
 }
 
 impl Pane {
+    /// What the tab says: what the pane shows, never a name chosen for it (a name would outlive its content).
     fn display_title(&self) -> String {
-        self.title.clone().unwrap_or_else(|| self.kind.tab_title())
+        self.kind.tab_title()
     }
 }
 
@@ -431,7 +430,6 @@ pub struct TerminalApp {
     drag: Option<Drag>,
     dock_motion: workspace::DockMotion,
     /// Tab being renamed inline: pane and edit buffer.
-    renaming_tab: Option<(PaneId, String)>,
 
     store: Store,
     layout_name: String,
@@ -627,7 +625,6 @@ impl TerminalApp {
             preset: None,
             drag: None,
             dock_motion: Default::default(),
-            renaming_tab: None,
             store: Store::new(config_dir().join("layouts")),
             layout_name: "Default".into(),
             layout_names: Vec::new(),
@@ -966,12 +963,6 @@ impl TerminalApp {
             Function::Theme(t) => {
                 let system = self.system_theme;
                 self.theme_command(&t, system);
-            }
-            Function::Title(t) => {
-                let focus = self.focus;
-                if let Some(p) = self.pane_mut(focus) {
-                    p.title = (!t.trim().is_empty()).then(|| t.trim().to_string());
-                }
             }
             Function::Help => self.open_panel(PaneKind::Help),
             Function::Wei => {

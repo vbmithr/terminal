@@ -162,8 +162,6 @@ enum GroupCmd {
     PopOut(PaneId),
     Add { target: PaneId, zone: Zone, spec: &'static str },
     Link(PaneId, Option<Link>),
-    StartRename(PaneId),
-    Rename(PaneId, String),
     /// Move a tab this many places within its group.
     MoveTab(PaneId, i32),
 }
@@ -547,7 +545,7 @@ impl TerminalApp {
         let id = self.next_id;
         self.next_id += 1;
         let kind = self.init_kind(id, kind);
-        self.panes.push(Pane { id, kind, link: None, title: None, window: None, history: Default::default() });
+        self.panes.push(Pane { id, kind, link: None, window: None, history: Default::default() });
         id
     }
 
@@ -591,7 +589,7 @@ impl TerminalApp {
         let Some(i) = self.idx(id) else { return new };
         let old = std::mem::replace(
             &mut self.panes[i],
-            Pane { id: new, kind, link: None, title: None, window: None, history: Default::default() },
+            Pane { id: new, kind, link: None, window: None, history: Default::default() },
         );
         self.panes[i].link = old.link;
         self.panes[i].window = old.window;
@@ -609,9 +607,6 @@ impl TerminalApp {
         self.dock.remove(id);
         self.worker.send(Request::Forget(id));
         self.preset = None;
-        if self.renaming_tab.as_ref().is_some_and(|(r, _)| *r == id) {
-            self.renaming_tab = None;
-        }
         self.ensure_focus();
         self.status = format!("Closed {}", p.display_title());
     }
@@ -991,7 +986,6 @@ impl TerminalApp {
                     id: p.id,
                     settings: p.kind.settings(),
                     link: p.link,
-                    title: p.title.clone(),
                     window: p.window,
                 })
                 .collect(),
@@ -1014,7 +1008,6 @@ impl TerminalApp {
             map.insert(sp.id, id);
             if let Some(p) = self.pane_mut(id) {
                 p.link = sp.link;
-                p.title = sp.title;
                 p.window = sp.window;
             }
         }
@@ -1038,7 +1031,6 @@ impl TerminalApp {
         self.layout_name = doc.name;
         self.preset = None;
         self.drag = None;
-        self.renaming_tab = None;
         self.last_saved = Some(self.current_doc());
     }
 
@@ -1349,19 +1341,16 @@ impl TerminalApp {
             tp.galley(pos2(tx, tr.center().y - code_g.size().y / 2.0), code_g.clone(), amber());
             tx += code_g.size().x + 6.0;
             let fg = if is_active { text() } else { muted() };
-            let renaming = self.renaming_tab.as_ref().is_some_and(|(r, _)| *r == pid);
             // Close button.
             let close = Rect::from_center_size(pos2(tr.right() - 11.0, tr.center().y), vec2(16.0, 16.0));
-            if !renaming {
-                let clip = Rect::from_min_max(pos2(tx, tr.top()), pos2(close.left() - 2.0, tr.bottom()));
-                tp.with_clip_rect(clip.intersect(tr)).text(
-                    pos2(tx, tr.center().y),
-                    Align2::LEFT_CENTER,
-                    &title,
-                    ui_font(12.0),
-                    fg,
-                );
-            }
+            let clip = Rect::from_min_max(pos2(tx, tr.top()), pos2(close.left() - 2.0, tr.bottom()));
+            tp.with_clip_rect(clip.intersect(tr)).text(
+                pos2(tx, tr.center().y),
+                Align2::LEFT_CENTER,
+                &title,
+                ui_font(12.0),
+                fg,
+            );
             if is_active || resp.hovered() {
                 let cr = ui.interact(close, Id::new(("tab-close", pid)), Sense::click());
                 if cr.hovered() {
@@ -1375,40 +1364,23 @@ impl TerminalApp {
                     cmds.push(GroupCmd::Close(pid));
                 }
             }
-            if renaming {
-                let edit =
-                    Rect::from_min_max(pos2(tx - 2.0, tr.top() + 3.0), pos2(close.left() - 2.0, tr.bottom() - 3.0));
-                let mut child = ui.new_child(UiBuilder::new().max_rect(edit));
-                if let Some((_, buf)) = &mut self.renaming_tab {
-                    let te = child.add(egui::TextEdit::singleline(buf).font(ui_font(12.0)).desired_width(edit.width()));
-                    te.request_focus();
-                    if te.lost_focus() {
-                        let commit = !child.input(|i| i.key_pressed(egui::Key::Escape));
-                        cmds.push(GroupCmd::Rename(pid, if commit { buf.clone() } else { "\u{0}".into() }));
-                    }
-                }
-            }
             if resp.clicked() {
                 cmds.push(GroupCmd::Activate(pid));
             }
             if resp.middle_clicked() {
                 cmds.push(GroupCmd::Close(pid));
             }
-            if resp.double_clicked() {
-                cmds.push(GroupCmd::StartRename(pid));
-            }
             // Drags are tracked from the press itself (see `drag_and_drop`) rather than
             // egui's widget drag state, so quick trackpad gestures whose press and first
             // movement land in the same frame still pick the tab up.
-            if !renaming
-                && let Some(p) = press
+            if let Some(p) = press
                 && tr.contains(p)
                 && !close.contains(p)
             {
                 self.drag = Some(super::Drag { pane: pid, origin: p, active: false });
             }
             resp.on_hover_text(format!(
-                "{title}\nDrag to reorder, move or dock · double-click to rename · middle-click to close"
+                "{title}\nDrag to reorder, move or dock · middle-click to close"
             ))
             .context_menu(|ui| tab_menu(ui, pid, link, (ti > 0, ti + 1 < g.panes.len()), cmds));
             x += w + 2.0;
@@ -1421,7 +1393,6 @@ impl TerminalApp {
             && self.drag.is_none()
             && strip.contains(p)
             && p.x < tabs_right
-            && self.renaming_tab.is_none()
         {
             self.drag = Some(super::Drag { pane: active, origin: p, active: false });
         }
@@ -1657,19 +1628,6 @@ impl TerminalApp {
                 }
                 GroupCmd::Link(id, l) => self.set_link(id, l),
                 GroupCmd::MoveTab(id, delta) => self.move_tab_of(id, delta),
-                GroupCmd::StartRename(id) => {
-                    let t = self.idx(id).map(|i| self.panes[i].display_title()).unwrap_or_default();
-                    self.renaming_tab = Some((id, t));
-                }
-                GroupCmd::Rename(id, t) => {
-                    self.renaming_tab = None;
-                    if t != "\u{0}"
-                        && let Some(p) = self.pane_mut(id)
-                    {
-                        let t = t.trim();
-                        p.title = (!t.is_empty() && *t != p.kind.tab_title()).then(|| t.to_string());
-                    }
-                }
             }
         }
     }
@@ -1787,10 +1745,6 @@ fn tab_menu(ui: &mut Ui, pid: PaneId, link: Option<Link>, can_move: (bool, bool)
             ui.close();
         }
     });
-    if ui.button("Rename Tab…").clicked() {
-        cmds.push(GroupCmd::StartRename(pid));
-        ui.close();
-    }
     if ui.button("Pop Out to Window").clicked() {
         cmds.push(GroupCmd::PopOut(pid));
         ui.close();

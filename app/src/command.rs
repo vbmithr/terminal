@@ -166,8 +166,6 @@ pub enum Function {
     Update,
     /// `THEME LIGHT|DARK|SYSTEM|COMPACT|REGULAR|COMFORTABLE`.
     Theme(String),
-    /// Rename the focused tab (empty resets).
-    Title(String),
     ClosePane,
     Help,
     /// World equity indices / markets overview.
@@ -245,7 +243,6 @@ fn parse_function(head: &str, rest: &[&str]) -> Option<Function> {
         "PREFS" | "SETTINGS" | "PDF" | "CONFIG" => Function::Settings,
         "UPDATE" | "UPDATES" => Function::Update,
         "THEME" => Function::Theme(words().join(" ")),
-        "TITLE" | "RENAME" => Function::Title(joined()),
         "CLOSE" => Function::ClosePane,
         "HELP" | "?" | "H" => Function::Help,
         "WEI" | "MARKETS" | "WORLD" => Function::Wei,
@@ -390,7 +387,6 @@ fn describe(f: &Function) -> String {
         Function::Settings => "Settings: theme, fonts, density, hotkeys, panels, layouts".into(),
         Function::Update => "Check for updates".into(),
         Function::Theme(t) => format!("Theme {t}"),
-        Function::Title(t) => format!("Rename tab to {t:?}"),
         Function::ClosePane => "Close focused pane".into(),
         Function::Help => "Help".into(),
         Function::Wei => "World markets overview".into(),

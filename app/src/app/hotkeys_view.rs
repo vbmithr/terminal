@@ -327,7 +327,7 @@ impl TerminalApp {
                     (&["SPLIT", "SPLIT DOWN NEWS"], "Split the focused pane"),
                     (&["POP"], "Pop the pane out to its own window (close it to dock back)"),
                     (&["LINK BLUE", "LINK OFF"], "Colour link group: one security drives linked panes"),
-                    (&["TITLE Desk", "CLOSE"], "Rename or close the focused tab"),
+                    (&["CLOSE"], "Close the focused tab"),
                     (&["SIDEBAR RIGHT", "SIDEBAR LEFT", "SIDEBAR"], "Sidebar side, or show/hide (also the View menu)"),
                     (
                         &["THEME NORD", "THEME NEXT", "THEME LIST"],

@@ -143,9 +143,6 @@ pub struct SavedPane {
     pub settings: PaneSettings,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<Link>,
-    /// User-chosen tab title.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub title: Option<String>,
     /// Popped out into its own window (with its last outer position and size).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window: Option<WindowGeometry>,
@@ -207,7 +204,6 @@ impl LayoutDoc {
                 id: 1,
                 settings: PaneSettings::Watchlist,
                 link: None,
-                title: None,
                 window: None,
             });
             self.dock = Node::leaf(1);
@@ -250,7 +246,7 @@ impl LayoutDoc {
         let panes: Vec<SavedPane> = panes
             .into_iter()
             .enumerate()
-            .map(|(i, settings)| SavedPane { id: i as PaneId + 1, settings, link: None, title: None, window: None })
+            .map(|(i, settings)| SavedPane { id: i as PaneId + 1, settings, link: None, window: None })
             .collect();
         let ids: Vec<PaneId> = panes.iter().map(|p| p.id).collect();
         LayoutDoc {
@@ -502,21 +498,18 @@ mod tests {
             id: 5,
             settings: PaneSettings::OrderBook { symbol: "BTCUSD Curncy".into(), depth: 25, group: 10.0 },
             link: Some(Link::Blue),
-            title: Some("BTC depth".into()),
             window: None,
         });
         doc.panes.push(SavedPane {
             id: 6,
             settings: PaneSettings::News { symbol: Some("BTCUSD Curncy".into()) },
             link: Some(Link::Blue),
-            title: None,
             window: Some(WindowGeometry { x: 40.0, y: 60.0, w: 640.0, h: 480.0 }),
         });
         doc.panes.push(SavedPane {
             id: 7,
             settings: PaneSettings::Options { symbol: "AAPL US Equity".into(), strikes: 10, greeks: false },
             link: Some(Link::Blue),
-            title: None,
             window: None,
         });
         doc.dock.insert(1, Zone::Right, 5);
@@ -526,6 +519,18 @@ mod tests {
         doc.sidebar_side = Some(crate::prefs::SidebarSide::Right);
         doc.theme = Some("Nord".into());
         doc
+    }
+
+    /// Tabs are no longer renamable. A layout saved while they were still carries a `title` for a pane: it loads, and
+    /// the name is dropped (a tab says what its pane shows).
+    #[test]
+    fn a_saved_tab_title_from_before_is_ignored_on_load() {
+        let text = rich_doc().to_toml().expect("serialises");
+        assert!(!text.contains("title"), "a layout no longer writes a title: {text}");
+        let with_title = text.replacen("[[panes]]", "[[panes]]\ntitle = \"Desk\"", 1);
+        assert!(with_title.contains("title = \"Desk\""), "the old key is in the document");
+        let doc = LayoutDoc::from_toml(with_title.as_bytes()).expect("an old layout still loads");
+        assert_eq!(doc.panes.len(), rich_doc().panes.len());
     }
 
     #[test]
