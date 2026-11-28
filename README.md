@@ -160,6 +160,21 @@ gets the native title bar with traffic lights, window vibrancy behind the sideba
 
 ## Running
 
+On Arch Linux, a local pacman package can be built from the pinned revision in
+`packaging/arch/PKGBUILD` (this requires network access for the source and Rust
+dependencies):
+
+```sh
+cd packaging/arch
+makepkg -si
+market-terminal
+```
+
+The package installs a desktop launcher and can be removed with
+`sudo pacman -R market-terminal`. It builds the pinned revision, not uncommitted
+changes in this checkout. A working Vulkan or OpenGL driver is needed for the
+GPU interface. Alternatively, run the current checkout directly with Cargo:
+
 ```sh
 cargo run --release                  # Yahoo data
 TR_PROVIDER=sample cargo run --release   # offline

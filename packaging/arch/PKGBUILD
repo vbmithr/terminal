@@ -1,0 +1,33 @@
+# Maintainer: local package
+pkgname=market-terminal
+pkgver=0.1.1.r26.g67889d7
+pkgrel=1
+pkgdesc='Keyboard-driven market terminal with GPU charts'
+arch=('x86_64')
+url='https://github.com/michaelshimeles/terminal'
+# The source checkout does not currently contain a project licence.
+license=('LicenseRef-unknown')
+depends=('gcc-libs' 'glibc' 'libx11' 'libxkbcommon' 'vulkan-icd-loader' 'wayland')
+makedepends=('cargo' 'git')
+optdepends=('vulkan-driver: hardware Vulkan acceleration')
+source=("terminal::git+${url}.git#commit=67889d7b36e68fdc4e4e60ae9b879bd9c0f3d08f"
+        'market-terminal.desktop')
+sha256sums=('SKIP'
+            '4ab2e5ee1a727635d6f7f850bca7a39a1ba761a8c446b50322103f445188db20')
+
+prepare() {
+  cd terminal
+  cargo fetch --locked
+}
+
+build() {
+  cd terminal
+  cargo build --release --locked -p terminal
+}
+
+package() {
+  cd terminal
+  install -Dm755 target/release/terminal "$pkgdir/usr/bin/market-terminal"
+  install -Dm644 app/assets/icon.png "$pkgdir/usr/share/icons/hicolor/512x512/apps/market-terminal.png"
+  install -Dm644 "$srcdir/market-terminal.desktop" "$pkgdir/usr/share/applications/market-terminal.desktop"
+}

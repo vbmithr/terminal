@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Market Terminal
+Comment=Market charts, news, and portfolio
+Exec=market-terminal
+Icon=market-terminal
+Categories=Office;Finance;
+Terminal=false
