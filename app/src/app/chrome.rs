@@ -582,7 +582,15 @@ impl TerminalApp {
                         sec.name().unwrap_or("HIP-3 perp"),
                         tr_core::perps::badge(key)
                     ),
-                    false => format!("{} — {}", sec.key(), sec.name().unwrap_or(&sec.ticker)),
+                    false => {
+                        let head = format!("{} — {}", sec.key(), sec.name().unwrap_or(&sec.ticker));
+                        match self.quotes.get(key) {
+                            Some(q) if q.detail.is_some() => {
+                                format!("{head}\n{}", crate::markets_view::quote_tooltip(&sec, q))
+                            }
+                            _ => head,
+                        }
+                    }
                 });
                 resp.context_menu(|ui| {
                     if ui.button("Open Chart").clicked() {

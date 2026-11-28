@@ -51,6 +51,108 @@ pub struct Quote {
     /// Recent daily closes (oldest first) for sparklines; may be empty.
     #[serde(default)]
     pub spark: Vec<f64>,
+    /// What a live source says beyond the last trade; `None` for a quote that is only a last and a previous close
+    /// (the providers', a yield's).
+    #[serde(default)]
+    pub detail: Option<QuoteDetail>,
+}
+
+/// What the Rayforce front says of a live quote beyond its last trade: the best bid and ask with their sizes, the
+/// session so far, the source's volume, when the service last heard of the listing, and what the source is. Every part
+/// is optional: a part the source did not report is `None`, never a made-up value (Yahoo has no bid or ask, an index no
+/// volume to speak of).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct QuoteDetail {
+    pub bid: Option<f64>,
+    pub bid_size: Option<i64>,
+    pub ask: Option<f64>,
+    pub ask_size: Option<i64>,
+    /// Unix seconds: when the bid and ask were quoted. They are the book's at that time, not now's: after the close
+    /// the free feed's are stale, which this makes visible.
+    pub quoted: Option<i64>,
+    pub open: Option<f64>,
+    pub high: Option<f64>,
+    pub low: Option<f64>,
+    pub volume: Option<i64>,
+    /// Unix seconds: when the service last heard of the listing (not when it last traded).
+    pub observed: Option<i64>,
+    /// The source's feed (`iex`, `yahoo`), empty when not said.
+    pub feed: String,
+    /// By how many seconds the source lags real time, as configured; `None` when not said.
+    pub delay_s: Option<i64>,
+}
+
+impl QuoteDetail {
+    /// The detail as lines of text for a tooltip or the command line, with `decimals` places for prices and `now`
+    /// (Unix seconds) to say how long ago the service heard of the listing. A part that is absent leaves no line
+    /// and no placeholder; a bid with no ask is shown as it is.
+    pub fn lines(&self, decimals: usize, now: i64) -> Vec<String> {
+        let price = |p: f64| format!("{p:.decimals$}");
+        let side = |label: &str, p: Option<f64>, size: Option<i64>| {
+            p.map(|p| match size {
+                Some(n) => format!("{label} {} × {}", price(p), grouped(n)),
+                None => format!("{label} {}", price(p)),
+            })
+        };
+        let mut out = Vec::new();
+        let book: Vec<String> = [side("Bid", self.bid, self.bid_size), side("Ask", self.ask, self.ask_size)]
+            .into_iter()
+            .flatten()
+            .collect();
+        if !book.is_empty() {
+            let when = self.quoted.map(|q| format!("   ({})", ago((now - q).max(0))));
+            out.push(format!("{}{}", book.join("   "), when.unwrap_or_default()));
+        }
+        let session: Vec<String> = [("Open", self.open), ("High", self.high), ("Low", self.low)]
+            .into_iter()
+            .filter_map(|(label, v)| v.map(|v| format!("{label} {}", price(v))))
+            .collect();
+        if !session.is_empty() {
+            out.push(session.join("   "));
+        }
+        // A zero volume is a source with none to report (FX, an index): not a session that traded nothing.
+        if let Some(v) = self.volume.filter(|v| *v > 0) {
+            // The free IEX feed's volume is IEX's own, a few per cent of the market's: say so, never present it as the market's.
+            let note = if self.feed.eq_ignore_ascii_case("iex") { " (IEX only, a few % of the market)" } else { "" };
+            out.push(format!("Volume {}{note}", grouped(v)));
+        }
+        let mut source = Vec::new();
+        if !self.feed.is_empty() {
+            source.push(format!("feed {}", self.feed));
+        }
+        if let Some(delay) = self.delay_s.filter(|d| *d > 0) {
+            source.push(format!("delayed {delay} s"));
+        }
+        if let Some(seen) = self.observed {
+            source.push(format!("heard {}", ago((now - seen).max(0))));
+        }
+        if !source.is_empty() {
+            out.push(source.join(" · "));
+        }
+        out
+    }
+}
+
+/// An integer with thousands separators (`770,828`).
+fn grouped(n: i64) -> String {
+    let digits = n.unsigned_abs().to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    if n < 0 { format!("-{out}") } else { out }
+}
+
+/// `3 s ago`, `5 min ago`, `2 h ago`.
+fn ago(seconds: i64) -> String {
+    match seconds {
+        0..=89 => format!("{seconds} s ago"),
+        90..=5399 => format!("{} min ago", (seconds + 30) / 60),
+        _ => format!("{} h ago", (seconds + 1800) / 3600),
+    }
 }
 
 /// A symbol-search result.
@@ -208,6 +310,11 @@ pub fn pick_curves(mut rows: Vec<YieldCurve>) -> Option<YieldCurves> {
 }
 
 impl Quote {
+    /// The lines of the quote's detail (bid and ask, the session, the volume, the source), empty when it has none.
+    pub fn detail_lines(&self, decimals: usize, now: i64) -> Vec<String> {
+        self.detail.as_ref().map(|d| d.lines(decimals, now)).unwrap_or_default()
+    }
+
     pub fn change(&self) -> f64 {
         self.last - self.prev_close
     }
@@ -235,7 +342,7 @@ pub trait MarketData: Send + Sync {
             let bars = self.history(s, Timeframe::D1, None, 2).await?;
             if let Some(last) = bars.last() {
                 let prev = if bars.len() > 1 { bars[bars.len() - 2].close } else { last.open };
-                out.push(Quote { symbol: s.clone(), last: last.close, prev_close: prev, ts: last.ts, spark: vec![] });
+                out.push(Quote { symbol: s.clone(), last: last.close, prev_close: prev, ts: last.ts, spark: vec![], detail: None });
             }
         }
         Ok(out)
@@ -482,6 +589,55 @@ pub(crate) fn clip(mut bars: Vec<Bar>, end: Option<i64>, limit: usize) -> Vec<Ba
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_quote_detail_says_what_is_there_and_nothing_else() {
+        let full = QuoteDetail {
+            bid: Some(358.5),
+            bid_size: Some(2),
+            ask: Some(358.7),
+            ask_size: Some(1500),
+            quoted: Some(1_000),
+            open: Some(358.37),
+            high: Some(359.49),
+            low: Some(355.74),
+            volume: Some(770_828),
+            observed: Some(1_000),
+            feed: "iex".into(),
+            delay_s: Some(0),
+        };
+        assert_eq!(
+            full.lines(2, 1_003),
+            vec![
+                "Bid 358.50 × 2   Ask 358.70 × 1,500   (3 s ago)",
+                "Open 358.37   High 359.49   Low 355.74",
+                "Volume 770,828 (IEX only, a few % of the market)",
+                "feed iex · heard 3 s ago",
+            ]
+        );
+        // An index from Yahoo: no bid, ask or sizes, a delay, a volume that is the source's own.
+        let index = QuoteDetail {
+            open: Some(7262.61),
+            volume: Some(2_936_150_000),
+            observed: Some(1_000),
+            feed: "yahoo".into(),
+            delay_s: Some(900),
+            ..QuoteDetail::default()
+        };
+        assert_eq!(
+            index.lines(2, 1_000 + 300),
+            vec!["Open 7262.61", "Volume 2,936,150,000", "feed yahoo · delayed 900 s · heard 5 min ago"]
+        );
+        // A bid with no ask is shown as it is; nothing at all leaves no lines.
+        let thin = QuoteDetail { bid: Some(1.0), ..QuoteDetail::default() };
+        assert_eq!(thin.lines(2, 0), vec!["Bid 1.00"]);
+        // A zero volume is none: FX and indices have no volume to report.
+        let fx = QuoteDetail { volume: Some(0), open: Some(1.09), ..QuoteDetail::default() };
+        assert_eq!(fx.lines(4, 0), vec!["Open 1.0900"]);
+        assert!(QuoteDetail::default().lines(2, 0).is_empty());
+        assert_eq!(grouped(-1_234_567), "-1,234,567");
+        assert_eq!(grouped(12), "12");
+    }
+
     use super::*;
 
     #[test]
@@ -602,7 +758,7 @@ mod tests {
 
     #[test]
     fn quote_change() {
-        let q = Quote { symbol: "X".into(), last: 110.0, prev_close: 100.0, ts: 0, spark: vec![] };
+        let q = Quote { symbol: "X".into(), last: 110.0, prev_close: 100.0, ts: 0, spark: vec![], detail: None };
         assert_eq!(q.change(), 10.0);
         assert!((q.change_pct() - 10.0).abs() < 1e-9);
     }

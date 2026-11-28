@@ -2244,7 +2244,7 @@ mod tests {
     /// it as current. Listed instruments keep theirs, as before.
     #[test]
     fn perps_left_out_of_an_answer_lose_their_old_quote() {
-        let q = |s: &str, last: f64| Quote { symbol: s.into(), last, prev_close: last, ts: 0, spark: vec![] };
+        let q = |s: &str, last: f64| Quote { symbol: s.into(), last, prev_close: last, ts: 0, spark: vec![], detail: None };
         let mut shown: HashMap<String, Quote> =
             [q("xyz:AAPL", 336.0), q("xyz:GOLD", 3958.0), q("AAPL US Equity", 336.5)]
                 .map(|x| (x.symbol.clone(), x))

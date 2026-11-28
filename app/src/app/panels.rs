@@ -158,6 +158,10 @@ impl TerminalApp {
                         p.text(pos2(col(r, 4), r.center().y), Align2::RIGHT_CENTER, "…", mono(12.5), muted());
                     }
                 }
+                let resp = match self.quotes.get(s) {
+                    Some(q) if q.detail.is_some() => resp.on_hover_text(markets_view::quote_tooltip(&sec, q)),
+                    _ => resp,
+                };
                 if resp.clicked() {
                     out.push(Action::OpenChart(s.clone()));
                 }

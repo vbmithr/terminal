@@ -17,6 +17,20 @@ pub fn overview_keys() -> Vec<String> {
 }
 
 /// Net change text: basis points for yields, price units otherwise.
+/// What a hover on a watchlist row says of a live quote: the market key, the last trade's time, and what the front sends
+/// beyond it (bid and ask, the session so far, the volume with its feed's limits, how long ago it was heard). A quote
+/// with no detail (a provider's) says only its key and the last time.
+pub fn quote_tooltip(sec: &Security, q: &Quote) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0));
+    let at = chrono::DateTime::from_timestamp(q.ts, 0)
+        .map_or_else(String::new, |d| d.format("%Y-%m-%d %H:%M UTC").to_string());
+    let mut lines = vec![format!("{} — last trade {at}", sec.key())];
+    lines.extend(q.detail_lines(sec.decimals(q.last), now));
+    lines.join("\n")
+}
+
 pub fn change_text(sec: &Security, q: &Quote) -> String {
     if sec.class == AssetClass::Govt {
         format!("{:+.1}bp", q.change() * 100.0)
@@ -365,9 +379,9 @@ mod tests {
 
     #[test]
     fn change_formatting() {
-        let q = Quote { symbol: "US10Y Govt".into(), last: 4.25, prev_close: 4.22, ts: 0, spark: vec![] };
+        let q = Quote { symbol: "US10Y Govt".into(), last: 4.25, prev_close: 4.22, ts: 0, spark: vec![], detail: None };
         assert_eq!(change_text(&Security::parse("US10Y Govt").unwrap(), &q), "+3.0bp");
-        let q = Quote { symbol: "EURUSD Curncy".into(), last: 1.0912, prev_close: 1.0900, ts: 0, spark: vec![] };
+        let q = Quote { symbol: "EURUSD Curncy".into(), last: 1.0912, prev_close: 1.0900, ts: 0, spark: vec![], detail: None };
         assert_eq!(change_text(&Security::parse("EURUSD Curncy").unwrap(), &q), "+0.0012");
     }
 

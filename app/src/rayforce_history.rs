@@ -254,7 +254,7 @@ pub fn quote_of(key: &str, closes: &Closes) -> Option<Quote> {
     let &(ts, last) = closes.points.last()?;
     let prev_close = closes.points.len().checked_sub(2).map_or(last, |i| closes.points[i].1);
     let spark = closes.points.iter().rev().take(8).rev().map(|&(_, close)| close).collect();
-    Some(Quote { symbol: key.to_string(), last, prev_close, ts, spark })
+    Some(Quote { symbol: key.to_string(), last, prev_close, ts, spark, detail: None })
 }
 
 /// The Treasury curve now, a month ago and a year ago from each tenor's daily closes: `series` is
@@ -416,7 +416,14 @@ impl History {
                     .find(|c| &c.listing == listing)
                     .map(|c| c.points.iter().rev().take(8).rev().map(|&(_, close)| close).collect())
                     .unwrap_or_default();
-                quotes.push(Quote { symbol: (*key).clone(), last: row.last, prev_close: row.prev_close, ts: row.ts, spark });
+                quotes.push(Quote {
+                    symbol: (*key).clone(),
+                    last: row.last,
+                    prev_close: row.prev_close,
+                    ts: row.ts,
+                    spark,
+                    detail: Some(row.detail.clone()),
+                });
             }
         }
         quotes.sort_by_key(|quote| keys.iter().position(|key| *key == quote.symbol).unwrap_or(usize::MAX));
@@ -709,6 +716,8 @@ struct LiveRow {
     prev_close: f64,
     /// Unix seconds, the trade's time at the venue.
     ts: i64,
+    /// What the front says beyond it: bid and ask, the session, the volume, the source.
+    detail: tr_data::QuoteDetail,
 }
 
 /// One `front_quotes` request: the live quote of each listing the front holds one for.
@@ -734,6 +743,20 @@ fn decode_live(table: &Value, refs: &[ListingRef]) -> anyhow::Result<Vec<LiveRow
         venues.len() == symbols.len() && venues.len() == last.len() && venues.len() == prev.len() && venues.len() == ts.len(),
         "Rayforce quotes: columns differ in length"
     );
+    // The rest is optional: a front that does not send a column leaves that part out.
+    let rows = venues.len();
+    let (bid, ask) = (optional_floats(table, "bid", rows)?, optional_floats(table, "ask", rows)?);
+    let (open, high, low) =
+        (optional_floats(table, "open", rows)?, optional_floats(table, "high", rows)?, optional_floats(table, "low", rows)?);
+    let (bid_size, ask_size) = (optional_ints(table, "bid_size", rows)?, optional_ints(table, "ask_size", rows)?);
+    let (volume, delay_s) = (optional_ints(table, "volume", rows)?, optional_ints(table, "delay_s", rows)?);
+    let observed = optional_seconds(table, "observed", rows)?;
+    let quoted = optional_seconds(table, "quote_ts", rows)?;
+    let feed = match table.column("feed")? {
+        Some(cells) => texts(cells, "feed")?,
+        None => vec![String::new(); rows],
+    };
+    anyhow::ensure!(feed.len() == rows, "Rayforce quotes: columns differ in length");
     let mut out = Vec::new();
     for row in 0..venues.len() {
         let listing = refs
@@ -746,7 +769,21 @@ fn decode_live(table: &Value, refs: &[ListingRef]) -> anyhow::Result<Vec<LiveRow
         let seconds =
             temporal::to_unix_seconds(ts[row]).map_err(|error| anyhow::anyhow!("invalid Rayforce quote timestamp: {error}"))?;
         let prev_close = if prev[row].is_finite() { prev[row] } else { last[row] };
-        out.push(LiveRow { listing: listing.clone(), last: last[row], prev_close, ts: seconds });
+        let detail = tr_data::QuoteDetail {
+            bid: bid[row],
+            bid_size: bid_size[row],
+            ask: ask[row],
+            ask_size: ask_size[row],
+            quoted: quoted[row],
+            open: open[row],
+            high: high[row],
+            low: low[row],
+            volume: volume[row],
+            observed: observed[row],
+            feed: feed[row].clone(),
+            delay_s: delay_s[row],
+        };
+        out.push(LiveRow { listing: listing.clone(), last: last[row], prev_close, ts: seconds, detail });
     }
     Ok(out)
 }
@@ -787,6 +824,24 @@ fn texts(value: &Value, what: &str) -> anyhow::Result<Vec<String>> {
         Value::Strs(cells) => Ok(cells.clone()),
         Value::Syms(cells) => Ok(cells.iter().map(|sym| sym.name().to_string()).collect()),
         other => anyhow::bail!("Rayforce {what} is a {}, not strings", other.kind()),
+    }
+}
+
+/// A float column, a null (NaN) cell as none; all none when the column is absent.
+fn optional_floats(table: &Value, name: &str, rows: usize) -> anyhow::Result<Vec<Option<f64>>> {
+    match table.column(name)? {
+        None => Ok(vec![None; rows]),
+        Some(Value::F64s(cells)) if cells.len() == rows => Ok(cells.iter().map(|v| v.is_finite().then_some(*v)).collect()),
+        Some(other) => anyhow::bail!("Rayforce {name} column is a {} of the wrong shape, not floats", other.kind()),
+    }
+}
+
+/// An integer column, a null (the smallest integer) cell as none; all none when the column is absent.
+fn optional_ints(table: &Value, name: &str, rows: usize) -> anyhow::Result<Vec<Option<i64>>> {
+    match table.column(name)? {
+        None => Ok(vec![None; rows]),
+        Some(Value::I64s(cells)) if cells.len() == rows => Ok(cells.iter().map(|v| (*v != i64::MIN).then_some(*v)).collect()),
+        Some(other) => anyhow::bail!("Rayforce {name} column is a {} of the wrong shape, not integers", other.kind()),
     }
 }
 
@@ -1358,6 +1413,50 @@ mod tests {
         assert!(decode_closes(&nan, &refs).is_err());
         let empty = table(&[], &[], vec![], vec![]);
         assert_eq!(decode_closes(&empty, &refs).expect("empty").len(), 3);
+    }
+
+    /// What `front_quotes` sends beyond the last trade reaches the quote: bid and ask with sizes, the session, the
+    /// volume, the feed. A null cell is none, never a made-up value; a front that sends only the old columns still
+    /// decodes (every part none).
+    #[test]
+    fn the_detail_of_a_live_quote_is_decoded_with_nulls_as_none() {
+        let refs = vec![ListingRef { venue: "EQ".into(), symbol: "AAPL".into() }, ListingRef { venue: "YH".into(), symbol: "SPX".into() }];
+        let at = |s: i64| s * 1_000_000_000 - 946_684_800 * 1_000_000_000;
+        let table = Value::table(vec![
+            ("venue", Value::Syms(vec![Sym::intern("EQ"), Sym::intern("YH")])),
+            ("symbol", Value::Syms(vec![Sym::intern("AAPL"), Sym::intern("SPX")])),
+            ("last", Value::F64s(vec![358.68, 7297.49])),
+            ("prev_close", Value::F64s(vec![355.58, 7182.78])),
+            ("last_ts", Value::Timestamps(vec![at(1_795_000_000), at(1_795_000_100)])),
+            ("quote_ts", Value::Timestamps(vec![at(1_794_999_000), i64::MIN])),
+            ("bid", Value::F64s(vec![358.5, f64::NAN])),
+            ("bid_size", Value::I64s(vec![2, i64::MIN])),
+            ("ask", Value::F64s(vec![358.7, f64::NAN])),
+            ("open", Value::F64s(vec![358.37, 7262.61])),
+            ("volume", Value::I64s(vec![770_828, i64::MIN])),
+            ("observed", Value::Timestamps(vec![at(1_795_000_200), i64::MIN])),
+            ("feed", Value::Syms(vec![Sym::intern("iex"), Sym::intern("yahoo")])),
+            ("delay_s", Value::I64s(vec![0, 900])),
+        ])
+        .expect("table");
+        let rows = decode_live(&table, &refs).expect("decodes");
+        let (a, s) = (&rows[0].detail, &rows[1].detail);
+        assert_eq!((a.bid, a.bid_size, a.ask, a.ask_size), (Some(358.5), Some(2), Some(358.7), None), "ask_size column absent");
+        assert_eq!((a.open, a.high, a.volume, a.feed.as_str(), a.delay_s), (Some(358.37), None, Some(770_828), "iex", Some(0)));
+        assert_eq!(a.observed, Some(1_795_000_200));
+        assert_eq!((a.quoted, s.quoted), (Some(1_794_999_000), None));
+        assert_eq!((s.bid, s.bid_size, s.volume, s.observed), (None, None, None, None), "nulls are none");
+        assert_eq!((s.open, s.feed.as_str(), s.delay_s), (Some(7262.61), "yahoo", Some(900)));
+        // Only the old columns: still decodes, nothing in the detail.
+        let old = Value::table(vec![
+            ("venue", Value::Syms(vec![Sym::intern("EQ")])),
+            ("symbol", Value::Syms(vec![Sym::intern("AAPL")])),
+            ("last", Value::F64s(vec![358.68])),
+            ("prev_close", Value::F64s(vec![355.58])),
+            ("last_ts", Value::Timestamps(vec![at(1_795_000_000)])),
+        ])
+        .expect("table");
+        assert_eq!(decode_live(&old, &refs).expect("decodes")[0].detail, tr_data::QuoteDetail::default());
     }
 
     /// A front that declares what it serves of a listing is believed: an index it says has intraday bars and a live

@@ -585,6 +585,13 @@ fn quotes_report(keys: &[String], sections: &[(String, Vec<Quote>)]) -> String {
                     clock(q.ts),
                     q.spark.len()
                 );
+                // What the front sends beyond the last trade, as it sends it: nothing for a part it does not have.
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0));
+                for line in q.detail_lines(tr_data::security(key).decimals(q.last), now) {
+                    let _ = writeln!(out, "  {line}");
+                }
             }
             None => {
                 let _ = writeln!(out, "{key:<18} no source answered");
@@ -762,7 +769,7 @@ mod tests {
     }
 
     fn quote(symbol: &str, last: f64, prev: f64) -> Quote {
-        Quote { symbol: symbol.into(), last, prev_close: prev, ts: 1_795_000_000, spark: vec![prev, last] }
+        Quote { symbol: symbol.into(), last, prev_close: prev, ts: 1_795_000_000, spark: vec![prev, last], detail: None }
     }
 
     #[test]
