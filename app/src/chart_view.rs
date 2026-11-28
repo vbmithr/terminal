@@ -110,9 +110,6 @@ pub struct ChartState {
     pub actions: Vec<Action>,
     /// False while a pane is being dragged over the workspace: no crosshair or hover cards.
     pub hover_enabled: bool,
-    /// The workspace drew this chart's controls in the pane's tab strip, so skip the
-    /// header row and give the plot the space.
-    pub controls_in_strip: bool,
     /// What `PERP` would switch this chart to (its live HIP-3 perp, or a perp's listed
     /// instrument), set by the app each frame.
     pub switch_to: Option<&'static str>,
@@ -161,7 +158,6 @@ impl ChartState {
             last_indicator_req: None,
             actions: Vec::new(),
             hover_enabled: true,
-            controls_in_strip: false,
             switch_to: None,
         }
     }
@@ -451,10 +447,11 @@ impl ChartState {
         }
     }
 
-    /// The range row's status: errors, loading, or how many bars are shown and from where.
+    /// The range row's status: loading, or how many bars are shown, with what is wrong with them. A failure with
+    /// nothing to show is said once, in the plot (its placeholder), not repeated here.
     fn status_text(&self) -> String {
         match (&self.error, self.loading, self.paging) {
-            (Some(e), _, _) => format!("ERR {e}"),
+            (Some(_), _, _) => "no data".into(),
             (_, true, _) => "loading…".into(),
             (_, _, true) => "loading history…".into(),
             _ => format!(
@@ -474,10 +471,10 @@ impl ChartState {
             self.loading = false;
             self.exhausted = true;
             if self.bars.is_empty() {
-                self.error = Some(error);
+                self.error = Some(first_line(&error));
             } else if !paging {
                 // Keep the displayed bars and mark them stale.
-                self.stale = Some(error);
+                self.stale = Some(first_line(&error));
             }
         }
     }
@@ -569,10 +566,10 @@ impl ChartState {
         painter.rect_filled(rect, CornerRadius { nw: 0, ne: 0, sw: r, se: r }, theme::card());
         let mut clicked = false;
 
-        // Controls live in the tab strip when it has room; otherwise a slim header row.
-        let header_h = if self.controls_in_strip { 0.0 } else { HEADER_H };
-        let header = Rect::from_min_size(rect.min, vec2(rect.width(), header_h));
-        if header_h > 0.0 {
+        // The chart's own header row: its controls (the tab names the chart, the legend the symbol and prices). They are
+        // the chart's, not the tab strip's.
+        let header = Rect::from_min_size(rect.min, vec2(rect.width(), HEADER_H));
+        {
             painter.hline(header.x_range(), header.bottom(), Stroke::new(1.0, theme::border()));
             let mut hui = ui.new_child(
                 UiBuilder::new()
@@ -581,7 +578,6 @@ impl ChartState {
                     .id_salt((self.id, "header")),
             );
             hui.spacing_mut().item_spacing.x = 6.0;
-            hui.label(RichText::new(&self.sec.ticker).font(mono(12.0)).color(amber()));
             if self.sec.class == AssetClass::Perp {
                 hui.label(RichText::new(tr_core::perps::badge(&self.symbol)).font(ui_font(11.0)).color(theme::perp()));
             }
@@ -656,14 +652,22 @@ impl ChartState {
             return clicked;
         }
 
+        // With nothing to draw, the plot says why, once: the failure, or that it is loading. (The timeframe is in the
+        // header, the bar count in the status row.)
+        let placeholder = match (&self.error, self.gpu.is_none() || self.bars.is_empty()) {
+            (Some(e), _) if self.bars.is_empty() => Some(e.clone()),
+            (None, true) if self.bars.is_empty() || self.gpu.is_none() => Some(format!("Loading {}…", self.symbol)),
+            _ => None,
+        };
+        if let Some(msg) = &placeholder {
+            painter.text(plot_all.center(), Align2::CENTER_CENTER, msg, mono(13.0), amber_dim());
+        }
         let Some(gpu) = self.gpu.clone() else {
-            let msg = self.error.clone().unwrap_or_else(|| format!("Loading {} {}…", self.symbol, self.tf));
             if self.sec.class == AssetClass::Perp {
                 let badge = tr_core::perps::badge(&self.symbol);
                 let below = plot_all.center() + vec2(0.0, 20.0);
                 painter.text(below, Align2::CENTER_CENTER, badge, ui_font(11.5), theme::perp());
             }
-            painter.text(plot_all.center(), Align2::CENTER_CENTER, msg, mono(13.0), amber_dim());
             return clicked;
         };
 
@@ -1450,6 +1454,13 @@ fn hover_card(ui: &Ui, at: Pos2, t: &Trade) {
 /// Whether the chart has reached the start of its history after a response. A full load decides
 /// it, since it may come from another source than the bars before it. A page decides it too. Live
 /// updates and refreshes keep what the chart knew.
+/// The first non-empty line of an error, cut to a length that fits a status line: a failure quotes what its source
+/// said, which can be a whole page.
+fn first_line(error: &str) -> String {
+    let line = error.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+    if line.chars().count() > 160 { format!("{}…", line.chars().take(160).collect::<String>()) } else { line.to_string() }
+}
+
 fn end_of_history(was: bool, exhausted: bool, prepended: usize, full: bool) -> bool {
     if full { exhausted } else { exhausted || was && prepended == 0 }
 }
@@ -1458,13 +1469,24 @@ fn end_of_history(was: bool, exhausted: bool, prepended: usize, full: bool) -> b
 mod tests {
     use super::*;
 
+    /// An error is cut to its first line, so a page quoted by a source cannot fill the status row.
+    #[test]
+    fn an_error_is_one_short_line() {
+        assert_eq!(first_line("alpaca: HTTP 401: <html>\n<head><title>401</title></head>\n</html>"), "alpaca: HTTP 401: <html>");
+        assert_eq!(first_line("\n\n  down  \n"), "down");
+        assert_eq!(first_line(""), "");
+        let long = "x".repeat(300);
+        assert_eq!(first_line(&long).chars().count(), 161);
+    }
+
     /// A failed refresh marks retained bars stale. A failed page leaves them as they were.
     #[test]
     fn retained_bars_that_could_not_refresh_say_why() {
         let down = "the history source is not reachable";
         let mut c = ChartState::new(1, "xyz:AAPL", Timeframe::M15);
         c.on_history_error(c.generation, down.into());
-        assert_eq!(c.status_text(), format!("ERR {down}"), "with nothing to show, the error is the message");
+        assert_eq!(c.error.as_deref(), Some(down), "with nothing to show, the error is the plot's message");
+        assert_eq!(c.status_text(), "no data", "and the status row does not repeat it");
         c.error = None;
         c.bars = Arc::new((0..3).map(|i| Bar::new(i * 900, 1.0, 1.0, 1.0, 1.0, 1.0)).collect());
         c.on_history_error(c.generation, down.into());
