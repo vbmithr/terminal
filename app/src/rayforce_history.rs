@@ -81,6 +81,12 @@ pub struct Listing {
     pub key: String,
     pub first_bar: Option<i64>,
     pub last_bar: Option<i64>,
+    /// What the front says it serves of the listing: bars below a day (`intraday`) and a live quote (`quotes`).
+    /// `None` when the front does not declare it (an older front): the client then falls back on what it used to
+    /// assume, that a listing the reference-data service describes is daily only and that only an ETF or a stock
+    /// is quoted live.
+    pub intraday: Option<bool>,
+    pub quotes: Option<bool>,
 }
 
 impl Listing {
@@ -172,6 +178,9 @@ pub struct Served {
     /// The keys of the listings the reference-data service describes: their loaders are daily so far, so
     /// an intraday chart of one is not the front's.
     daily: std::collections::HashSet<String>,
+    /// The keys whose quote is live from the front: declared by the front, or (a front that does not declare it)
+    /// an ETF or a stock.
+    live: std::collections::HashSet<String>,
     rows: Vec<Listing>,
 }
 
@@ -179,8 +188,18 @@ impl Served {
     fn from_rows(rows: Vec<Listing>) -> Self {
         let keys = rows.iter().filter_map(|row| row.alias().map(|alias| (alias, row.reference()))).collect();
         let kinds = rows.iter().filter_map(|row| row.alias().map(|alias| (alias, row.kind.clone()))).collect();
-        let daily = rows.iter().filter(|row| !row.key.is_empty()).filter_map(Listing::alias).collect();
-        Self { keys, kinds, daily, rows }
+        // Daily only: a listing the reference-data service describes, unless the front says it has intraday bars.
+        let daily = rows
+            .iter()
+            .filter(|row| !row.key.is_empty() && row.intraday != Some(true))
+            .filter_map(Listing::alias)
+            .collect();
+        let live = rows
+            .iter()
+            .filter(|row| row.quotes.unwrap_or_else(|| is_live_kind(&row.kind)))
+            .filter_map(Listing::alias)
+            .collect();
+        Self { keys, kinds, daily, live, rows }
     }
 
     /// The keys of the listings whose own symbol is `ticker`, in any case, sorted.
@@ -314,9 +333,9 @@ impl History {
         self.resolve(key).await.is_some()
     }
 
-    /// Whether the front serves `key` at timeframe `tf`. What the reference-data service describes has daily
-    /// bars in the front and no intraday ones yet, so an intraday chart of it is not the front's: that is the
-    /// listing's own `key` field from the front, not a rule on the symbol.
+    /// Whether the front serves `key` at timeframe `tf`. The front declares per listing whether it has intraday
+    /// bars (`intraday`); a front that does not says nothing, and what the reference-data service describes is then
+    /// taken as daily only, so an intraday chart of it is not the front's. Never a rule on the symbol.
     pub async fn serves_at(&self, key: &str, tf: Timeframe) -> bool {
         let Some(served) = self.served().await else { return false };
         served.keys.contains_key(key) && !(tf.is_intraday() && served.daily.contains(key))
@@ -328,14 +347,14 @@ impl History {
     /// as the front qualifies it, not a rule on the symbol.
     pub async fn quotes_from_front(&self, key: &str) -> bool {
         let Some(served) = self.served().await else { return false };
-        served.kinds.get(key).is_some_and(|kind| kind == "yield" || is_live_kind(kind))
+        served.kinds.get(key).is_some_and(|kind| kind == "yield") || served.live.contains(key)
     }
 
     /// Whether the quote of `key` has a provider to fall back on when the front cannot give it: a stock's has, a
     /// yield's has none (the providers have no Treasury source).
     pub async fn quote_has_fallback(&self, key: &str) -> bool {
         let Some(served) = self.served().await else { return false };
-        served.kinds.get(key).is_some_and(|kind| is_live_kind(kind))
+        served.live.contains(key)
     }
 
     /// The newest `limit` closes of each listing at `tf`, in the order asked, in one call.
@@ -359,7 +378,7 @@ impl History {
             keys.iter().filter_map(|key| served.keys.get(key).map(|listing| (key, listing.clone()))).collect();
         let (live, daily): (Vec<_>, Vec<_>) = asked
             .into_iter()
-            .partition(|(key, _)| served.kinds.get(*key).is_some_and(|kind| is_live_kind(kind)));
+            .partition(|(key, _)| served.live.contains(*key));
         let mut quotes: Vec<Quote> = Vec::new();
         let mut failed = None;
         if !daily.is_empty() {
@@ -596,6 +615,15 @@ fn decode_listings(table: &Value) -> anyhow::Result<Vec<Listing>> {
     // Coverage is optional: a front that does not report it still lists.
     let first = optional_seconds(table, "first_bar", rows)?;
     let last = optional_seconds(table, "last_bar", rows)?;
+    // What the front declares it serves: optional, a front that does not say leaves the client's old assumptions.
+    let flag = |name: &str| -> anyhow::Result<Vec<Option<bool>>> {
+        match table.column(name)? {
+            Some(Value::Bools(cells)) if cells.len() == rows => Ok(cells.iter().map(|b| Some(*b)).collect()),
+            Some(other) => anyhow::bail!("Rayforce {name} column is a {} of the wrong shape, not booleans", other.kind()),
+            None => Ok(vec![None; rows]),
+        }
+    };
+    let (intraday, quotes_flag) = (flag("intraday")?, flag("quotes")?);
     Ok((0..rows)
         .map(|i| Listing {
             id: ids[i].clone(),
@@ -612,6 +640,8 @@ fn decode_listings(table: &Value) -> anyhow::Result<Vec<Listing>> {
             key: keys[i].clone(),
             first_bar: first[i],
             last_bar: last[i],
+            intraday: intraday[i],
+            quotes: quotes_flag[i],
         })
         .collect())
 }
@@ -1328,6 +1358,36 @@ mod tests {
         assert_eq!(decode_closes(&empty, &refs).expect("empty").len(), 3);
     }
 
+    /// A front that declares what it serves of a listing is believed: an index it says has intraday bars and a live
+    /// quote is asked for both, a currency pair it does not declare so is still daily only and quoted by a provider.
+    #[tokio::test]
+    async fn what_the_front_declares_decides_intraday_and_live_quotes() {
+        let mut columns = qualified(&[
+            q("BFU/BTCUSDT", "BFU", "BTCUSDT", "perp", "BTC", "USDT", "USDT", "active", true),
+            qk("UST/US10Y", "UST", "US10Y", "yield", "Govt", "US Treasury 10 Year", "Rates"),
+            qk("YH/SPX", "YH", "SPX", "index", "Index", "S&P 500 Index", "Americas"),
+            qk("YH/EURUSD", "YH", "EURUSD", "spot", "Curncy", "Euro / US Dollar", "Fx"),
+            qk("EQ/AAPL", "EQ", "AAPL", "equity", "US Equity", "Apple Inc", "Stocks"),
+        ]);
+        columns.push(("intraday", Value::Bools(vec![true, false, true, false, true])));
+        columns.push(("quotes", Value::Bools(vec![false, false, true, false, true])));
+        let (port, server) = serve_one(Value::table(columns).expect("listings table"));
+        let history = History::at(&format!("127.0.0.1:{port}")).expect("address");
+        assert!(history.serves_at("SPX Index", Timeframe::M5).await, "declared intraday");
+        assert!(history.serves_at("AAPL US Equity", Timeframe::M5).await, "declared intraday");
+        assert!(history.serves_at("EURUSD Curncy", Timeframe::D1).await);
+        assert!(!history.serves_at("EURUSD Curncy", Timeframe::M5).await, "not declared: daily only");
+        assert!(!history.serves_at("US10Y Govt", Timeframe::H1).await);
+        assert!(history.serves_at("BTCUSDT BFU Perp", Timeframe::M5).await);
+        assert!(history.quotes_from_front("SPX Index").await, "declared quoted");
+        assert!(history.quote_has_fallback("SPX Index").await, "a provider covers an index");
+        assert!(history.quotes_from_front("AAPL US Equity").await);
+        assert!(!history.quotes_from_front("EURUSD Curncy").await, "not declared: a provider's");
+        assert!(history.quotes_from_front("US10Y Govt").await, "a yield's last close is its quote");
+        assert!(!history.quote_has_fallback("US10Y Govt").await);
+        server.join().expect("server");
+    }
+
     /// What the reference-data service describes (a yield, an index, a future, FX) has daily bars in the front
     /// and no intraday ones yet, so its intraday charts are not the front's; a perpetual is the front's at
     /// every timeframe. Only a yield's quote is the front's: its last close is the quote, where the rest's is
@@ -1378,6 +1438,8 @@ mod tests {
             key: key.into(),
             first_bar: Some(631_238_400),
             last_bar: Some(1_795_000_000),
+            intraday: None,
+            quotes: None,
         };
         let rows = vec![
             row("UST", "US10Y", "yield", "Govt", "US Treasury 10 Year"),
@@ -1503,6 +1565,8 @@ mod tests {
             key: String::new(),
             first_bar: None,
             last_bar: None,
+            intraday: None,
+            quotes: None,
         };
         assert_eq!(listing("spot").alias().as_deref(), Some("BTCUSDT BFU Curncy"));
         assert_eq!(listing("perp").alias().as_deref(), Some("BTCUSDT BFU Perp"));
@@ -1539,6 +1603,8 @@ mod tests {
                     key: String::new(),
                     first_bar: Some(946_684_800),
                     last_bar: Some(1_789_732_800),
+                    intraday: None,
+                    quotes: None,
                 },
                 Listing {
                     id: "BFU/NEWUSDT".into(),
@@ -1554,7 +1620,9 @@ mod tests {
                     group: String::new(),
                     key: String::new(),
                     first_bar: None,
-                    last_bar: Some(1_789_732_860)
+                    last_bar: Some(1_789_732_860),
+                    intraday: None,
+                    quotes: None,
                 },
             ]
         );

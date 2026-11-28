@@ -40,7 +40,7 @@ in the four repositories. The earlier commits of `rftp` and `equotes` are on Git
 - [ ] **Push.** `rftp` and `equotes` are each one commit ahead of their private GitHub repositories
   (`deepmarker/rftp`, `deepmarker/equotes`). `dm` has two unpushed commits (the squash that moves the Rayfall side out,
   and the IH-only package) and three `backup/pre-squash*` branches to delete once the squash is accepted. Terminal's
-  branch `vb` has no upstream configured: decide where it goes.
+  branch `vb` tracks `myfork/vb` (`vbmithr/terminal`) and was up to date when last checked.
 - [ ] **Bind IH to the WireGuard address.** It listens on all interfaces of the laptop and Rayforce IPC has no
   authentication. `bind` in the `[rayforce]` section of `/etc/deepmarker/ih_service.toml`, then restart; needs sudo (the
   file also holds exchange credentials).
