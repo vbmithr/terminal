@@ -359,8 +359,10 @@ impl PaneKind {
 /// Where a symbol typed into the command line opens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OpenIn {
-    /// In the focused pane, replacing its symbol (Enter).
-    Replace,
+    /// Focus a matching tab or open one beside the current tab (Enter).
+    Match,
+    /// Change the security in this pane and its link group (backtick picker).
+    Retarget(PaneId),
     /// As a new chart in a tab beside the focused pane (Shift+Enter).
     NewTab,
 }
@@ -755,7 +757,7 @@ impl TerminalApp {
                 }
                 Action::LinkedSymbol(link, s) => self.broadcast(link, &s, None),
                 Action::Command(line) => match command::parse(&line) {
-                    Some(cmd) => self.dispatch(cmd, OpenIn::Replace),
+                    Some(cmd) => self.dispatch(cmd, OpenIn::Match),
                     None => tracing::warn!("internal command did not parse: {line}"),
                 },
                 Action::Track(q, on) => {
@@ -771,18 +773,22 @@ impl TerminalApp {
         }
     }
 
+    #[cfg(test)]
     fn execute(&mut self, input: &str) {
-        self.run(input, OpenIn::Replace);
+        self.run(input, OpenIn::Match);
     }
 
-    /// Run a command line; a symbol in it opens where `open_in` says (Enter replaces the focused
-    /// pane's symbol, Shift+Enter opens a new tab beside it).
+    /// Run a command line or security picker selection with its requested destination.
     fn run(&mut self, input: &str, open_in: OpenIn) {
         let mut parsed = command::parse(input);
-        // Resolve venue-qualified listings the same way for a bare symbol and for DES.
+        // Resolve an unqualified ticker against the front before opening its view.
         let words: Vec<_> = input.split_whitespace().collect();
         let exchange_word = match (&parsed, words.as_slice()) {
-            (Some(Command::SymbolFunction(_, Function::Chart | Function::Description)), [ticker, _]) => ticker,
+            (Some(Command::SymbolFunction(_, f)), [ticker, ..])
+                if f.is_security_view() && tr_core::Security::resolve_tokens(&words).is_some_and(|(_, used)| used == 1) =>
+            {
+                ticker
+            }
             _ => input,
         };
         if let Some(ticker) = command::bare_exchange_symbol(exchange_word) {
@@ -791,7 +797,7 @@ impl TerminalApp {
                 [] => {}
                 [key] => {
                     parsed = Some(match parsed {
-                        Some(Command::SymbolFunction(_, f @ (Function::Chart | Function::Description))) => {
+                        Some(Command::SymbolFunction(_, f)) if f.is_security_view() => {
                             Command::SymbolFunction(key.clone(), f)
                         }
                         _ => Command::Symbol(key.clone()),
@@ -822,30 +828,13 @@ impl TerminalApp {
             return;
         }
         match cmd {
-            Command::Symbol(s) if open_in == OpenIn::NewTab => self.open_security_in_new_tab(&s),
-            Command::Symbol(s) => self.open_security(&s),
-            Command::SymbolFunction(s, Function::Congress) => {
-                self.open_panel(PaneKind::Ticker { symbol: s.clone(), trades: Vec::new(), loading: true });
-                self.status = format!("{s}: congressional trades");
-            }
-            Command::SymbolFunction(s, Function::News) => {
-                self.open_panel(PaneKind::News(Box::new(NewsPane::new(Some(s.clone())))));
-                self.status = format!("{s}: news");
-            }
-            Command::SymbolFunction(s, Function::OrderBook(depth)) => {
-                let depth = depth.unwrap_or(self.prefs.panels.book_depth).clamp(5, 200);
-                self.open_panel(PaneKind::OrderBook(Box::new(BookPane::new(&s, depth, 0.0))));
-                self.status = format!("{s}: order book");
-            }
-            Command::SymbolFunction(s, Function::Options) => {
-                self.open_panel(PaneKind::Options(Box::new(OptionsPane::new(&s, 12, true))));
-                self.status = format!("{s}: option chain");
-            }
-            Command::SymbolFunction(s, Function::Chart) if open_in == OpenIn::NewTab => {
-                self.open_security_in_new_tab(&s);
-            }
-            Command::SymbolFunction(s, f @ (Function::Chart | Function::Description)) => {
-                self.apply_with_symbol(f, Some(s));
+            Command::Symbol(s) => match open_in {
+                OpenIn::Match => self.open_chart_view(&s, false),
+                OpenIn::NewTab => self.open_security_in_new_tab(&s),
+                OpenIn::Retarget(pane) => self.retarget_security(pane, &s),
+            },
+            Command::SymbolFunction(s, f) if f.is_security_view() => {
+                self.open_security_view(&s, f, open_in == OpenIn::NewTab);
             }
             Command::SymbolFunction(s, Function::Perp) => self.open_perp(Some(s)),
             Command::SymbolFunction(s, f @ (Function::NewPanel(_) | Function::Split { .. })) => {
@@ -857,6 +846,26 @@ impl TerminalApp {
             }
             Command::Function(f) => self.apply(f),
         }
+    }
+
+    fn open_security_view(&mut self, symbol: &str, function: Function, force_new: bool) {
+        let symbol = tr_data::security(symbol).key();
+        let kind = match function {
+            Function::Chart => {
+                self.open_chart_view(&symbol, force_new);
+                return;
+            }
+            Function::Description => PaneKind::Description { symbol, fetched: None },
+            Function::Congress => PaneKind::Ticker { symbol, trades: Vec::new(), loading: true },
+            Function::News => PaneKind::News(Box::new(NewsPane::new(Some(symbol)))),
+            Function::OrderBook(depth) => {
+                let depth = depth.unwrap_or(self.prefs.panels.book_depth).clamp(5, 200);
+                PaneKind::OrderBook(Box::new(BookPane::new(&symbol, depth, 0.0)))
+            }
+            Function::Options => PaneKind::Options(Box::new(OptionsPane::new(&symbol, 12, true))),
+            _ => unreachable!("only security views are opened here"),
+        };
+        self.open_view_tab(kind, force_new);
     }
 
     fn apply(&mut self, f: Function) {
@@ -931,11 +940,13 @@ impl TerminalApp {
                 let focus = self.focus;
                 self.set_link(focus, link);
             }
-            Function::News => self.open_panel(PaneKind::News(Box::new(NewsPane::new(self.focused_symbol())))),
+            Function::News => match self.focused_symbol() {
+                Some(symbol) => self.open_security_view(&symbol, Function::News, false),
+                None => self.open_view_tab(PaneKind::News(Box::new(NewsPane::new(None))), false),
+            },
             Function::OrderBook(depth) => {
                 let sym = self.focused_symbol().unwrap_or_else(|| "BTCUSD Curncy".into());
-                let depth = depth.unwrap_or(self.prefs.panels.book_depth).clamp(5, 200);
-                self.open_panel(PaneKind::OrderBook(Box::new(BookPane::new(&sym, depth, 0.0))));
+                self.open_security_view(&sym, Function::OrderBook(depth), false);
             }
             Function::Settings => self.open_panel(PaneKind::Settings),
             Function::Update => {
@@ -949,18 +960,18 @@ impl TerminalApp {
             }
             Function::Chart => {
                 let symbol = symbol.or_else(|| self.focused_symbol()).unwrap_or_else(|| "AAPL US Equity".into());
-                self.open_chart(&symbol);
+                self.open_security_view(&symbol, Function::Chart, false);
             }
             Function::Description => {
                 if let Some(symbol) = symbol.or_else(|| self.focused_symbol()) {
-                    self.open_panel(PaneKind::Description { symbol, fetched: None });
+                    self.open_security_view(&symbol, Function::Description, false);
                 } else {
                     self.status = "Enter a security followed by DES, such as AAPL DES".into();
                 }
             }
             Function::Options => {
                 let sym = self.optionable_symbol();
-                self.open_panel(PaneKind::Options(Box::new(OptionsPane::new(&sym, 12, true))));
+                self.open_security_view(&sym, Function::Options, false);
             }
             Function::Sidebar(arg) => {
                 let side = &mut self.prefs.appearance.sidebar_side;
@@ -1291,6 +1302,10 @@ impl TerminalApp {
             self.capture_binding(ctx, presses.first().copied());
             return;
         }
+        let change_security = prefs::Action::ChangeSecurity;
+        let is_backtick_text = |event: &Event| {
+            matches!(event, Event::Text(text) | Event::Ime(egui::ImeEvent::Commit(text)) if text == "`")
+        };
         let mut swallow_text = false;
         for &p in &presses {
             // `RUST_LOG=terminal=trace` shows every chord that reaches the app and what it hit, to
@@ -1306,13 +1321,34 @@ impl TerminalApp {
                     return;
                 }
                 ActionRoute::Run { action, types_text } => {
-                    ctx.input_mut(|i| i.consume_key(p.mods, p.key));
+                    ctx.input_mut(|i| {
+                        i.consume_key(p.mods, p.key);
+                        if action == change_security {
+                            i.events.retain(|event| {
+                                !is_backtick_text(event)
+                                    && !(types_text && matches!(event, Event::Text(text)
+                                        if text.eq_ignore_ascii_case(p.key.symbol_or_name())))
+                            });
+                        }
+                    });
                     swallow_text |= types_text;
                     self.run_hotkey(action);
+                    if action == change_security {
+                        return;
+                    }
                 }
             }
         }
         if matches!(keyboard, Keyboard::Palette | Keyboard::Field) {
+            return;
+        }
+        // A composed backtick may arrive as text without a matching key press.
+        if self.prefs.hotkeys.action_for(Key::Backtick, egui::Modifiers::NONE) == Some(change_security)
+            && self.hotkey_applies(change_security)
+            && ctx.input(|i| i.events.iter().any(is_backtick_text))
+        {
+            ctx.input_mut(|i| i.events.retain(|event| !is_backtick_text(event)));
+            self.run_hotkey(change_security);
             return;
         }
         if keyboard != Keyboard::CommandLine && !swallow_text {
@@ -1399,6 +1435,7 @@ impl TerminalApp {
             | A::LogScale
             | A::Magnet => self.focused_is_chart(),
             // Only a pane that shows a security has symbols to go back and forward along.
+            A::ChangeSecurity => self.idx(self.focus).is_some_and(|i| self.panes[i].kind.follows_symbol()),
             A::SymbolBack | A::SymbolForward => {
                 self.idx(self.focus).is_some_and(|i| self.panes[i].kind.symbol().is_some())
             }
@@ -1447,6 +1484,7 @@ impl TerminalApp {
             A::ResetView => self.with_chart(|c, _| c.reset_view()),
             A::LogScale => self.with_chart(|c, _| c.log = !c.log),
             A::Magnet => self.with_chart(|c, _| c.magnet = !c.magnet),
+            A::ChangeSecurity => self.open_security_picker(self.focus),
             A::SymbolBack => self.step_symbol(true),
             A::SymbolForward => self.step_symbol(false),
             A::NextTab => self.step_tab(1),
@@ -1821,15 +1859,56 @@ mod tests {
     }
 
     #[test]
-    fn reopening_a_linked_description_updates_its_chart() {
+    fn retargeting_a_linked_description_updates_its_chart() {
         let mut app = test_app();
         let chart = app.focus;
         app.execute("AAPL DES");
         app.set_link(chart, Some(crate::layouts::Link::Blue));
         app.execute("LINK BLUE");
-        app.execute("MSFT DES");
+        app.run("MSFT", OpenIn::Retarget(app.focus));
         assert_eq!(app.focused_symbol().as_deref(), Some("MSFT US Equity"));
         assert_eq!(symbol_of(&app, chart).as_deref(), Some("MSFT US Equity"));
+    }
+
+    #[test]
+    fn description_from_a_chart_opens_or_focuses_the_requested_listing() {
+        let mut app = test_app();
+        app.execute("AAPL");
+        let chart = app.focus;
+        app.execute("DES");
+        let apple = app.focus;
+        app.set_link(chart, Some(crate::layouts::Link::Blue));
+        app.execute("LINK BLUE");
+
+        app.focus = chart;
+        app.execute("MSFT DES");
+        let microsoft = app.focus;
+        assert_ne!(microsoft, apple);
+        assert_eq!(symbol_of(&app, chart).as_deref(), Some("AAPL US Equity"));
+        assert_eq!(symbol_of(&app, apple).as_deref(), Some("AAPL US Equity"));
+        assert_eq!(symbol_of(&app, microsoft).as_deref(), Some("MSFT US Equity"));
+        assert_eq!(app.panes[app.idx(microsoft).unwrap()].link, None);
+
+        let count = app.panes.len();
+        app.focus = chart;
+        app.execute("MSFT DES");
+        assert_eq!(app.focus, microsoft);
+        assert_eq!(app.panes.len(), count);
+    }
+
+    #[test]
+    fn description_for_a_different_security_keeps_the_focused_description() {
+        let mut app = test_app();
+        app.execute("MSFT DES");
+        let microsoft = app.focus;
+        app.execute("NVDA US Equity DES");
+        let nvidia = app.focus;
+
+        assert_ne!(nvidia, microsoft);
+        assert_eq!(symbol_of(&app, microsoft).as_deref(), Some("MSFT US Equity"));
+        assert_eq!(symbol_of(&app, nvidia).as_deref(), Some("NVDA US Equity"));
+        app.execute("MSFT DES");
+        assert_eq!(app.focus, microsoft);
     }
 
     #[test]
@@ -1866,6 +1945,80 @@ mod tests {
     }
 
     #[test]
+    fn chart_commands_open_exact_tabs_and_keep_other_charts() {
+        let mut app = test_app();
+        app.execute("AAPL");
+        let apple = app.focus;
+        app.execute("MSFT");
+        let microsoft = app.focus;
+        assert_ne!(apple, microsoft);
+        assert_eq!(symbol_of(&app, apple).as_deref(), Some("AAPL US Equity"));
+        assert_eq!(symbol_of(&app, microsoft).as_deref(), Some("MSFT US Equity"));
+
+        app.execute("AAPL GP");
+        assert_eq!(app.focus, apple);
+        app.run("AAPL GP", OpenIn::NewTab);
+        assert_ne!(app.focus, apple);
+        assert_eq!(symbol_of(&app, app.focus).as_deref(), Some("AAPL US Equity"));
+
+        let picked = app.focus;
+        let count = app.panes.len();
+        app.run("MSFT", OpenIn::Retarget(picked));
+        assert_eq!(app.focus, picked);
+        assert_eq!(app.panes.len(), count);
+        assert_eq!(symbol_of(&app, picked).as_deref(), Some("MSFT US Equity"));
+    }
+
+    #[test]
+    fn backtick_picker_changes_the_description_even_with_an_existing_chart() {
+        let mut app = test_app();
+        app.execute("NVDA GP");
+        let chart = app.focus;
+        app.execute("MSFT DES");
+        let description = app.focus;
+        let count = app.panes.len();
+
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let frame = |app: &mut TerminalApp, events| {
+            let input = egui::RawInput { events, screen_rect: Some(screen), ..Default::default() };
+            let mut output = ctx.run_ui(input, |ui| {
+                app.hotkeys(ui.ctx());
+                app.command_palette(ui.ctx());
+            });
+            output.textures_delta.clear();
+        };
+        let key = |key| Event::Key {
+            key, physical_key: Some(key), pressed: true, repeat: false, modifiers: Modifiers::NONE,
+        };
+
+        app.cmd = "AAPL".into();
+        ctx.memory_mut(|memory| memory.request_focus(egui::Id::new("command-line")));
+        for trigger in [
+            vec![key(Key::Backtick), Event::Text("`".into())],
+            vec![Event::Text("`".into())],
+            vec![Event::Ime(egui::ImeEvent::Commit("`".into()))],
+        ] {
+            frame(&mut app, trigger);
+            assert_eq!(app.palette.security_target, Some(description));
+            assert!(app.palette.query.is_empty());
+            frame(&mut app, vec![key(Key::Escape)]);
+            assert!(!app.palette.open);
+        }
+        frame(&mut app, vec![Event::Text("`".into())]);
+        frame(&mut app, vec![Event::Text("NVDA".into())]);
+        assert_eq!(app.palette.query, "NVDA");
+        frame(&mut app, vec![key(Key::Enter)]);
+
+        assert!(!app.palette.open);
+        assert_eq!(app.focus, description);
+        assert_eq!(app.cmd, "AAPL", "the draft command is preserved");
+        assert_eq!(app.panes.len(), count);
+        assert_eq!(symbol_of(&app, description).as_deref(), Some("NVDA US Equity"));
+        assert_eq!(symbol_of(&app, chart).as_deref(), Some("NVDA US Equity"));
+    }
+
+    #[test]
     fn description_uses_the_active_security_or_an_explicit_key() {
         let mut app = test_app();
         let active = symbol_of(&app, app.focus).expect("active security");
@@ -1894,7 +2047,7 @@ mod tests {
         assert!(app.dock.contains(new), "the new tab is docked");
         assert_eq!(app.panes[app.idx(new).unwrap()].link, None, "it is on its own, not in a link group");
         assert!(matches!(app.panes[app.idx(new).unwrap()].kind, PaneKind::Chart(_)));
-        // The same symbol typed plainly replaces, as before.
+        // An in-place security change still reuses the original chart.
         app.focus = old;
         app.open_security("MSFT");
         assert_eq!(symbol_of(&app, old).as_deref(), Some("MSFT US Equity"));
@@ -2274,13 +2427,13 @@ mod tests {
         assert_eq!(app.panes.len(), panes + 2, "now it opens, in a tab");
         assert_eq!(symbol_of(&app, app.focus).as_deref(), Some(key.as_str()));
 
-        // The next Enter replaces, as ever; a later wait carries its own request.
+        // A security picker request can still retarget. A later command carries its own request.
         app.focus = old;
-        app.run("NVDA", OpenIn::Replace);
+        app.run("NVDA", OpenIn::Retarget(old));
         assert_eq!(app.panes.len(), panes + 2);
         assert_eq!(symbol_of(&app, old).as_deref(), Some("NVDA US Equity"));
-        app.run("YYYYY", OpenIn::Replace);
-        assert_eq!(app.pending_nav.take().map(|(.., open_in)| open_in), Some(OpenIn::Replace));
+        app.run("YYYYY", OpenIn::Match);
+        assert_eq!(app.pending_nav.take().map(|(.., open_in)| open_in), Some(OpenIn::Match));
 
         // A function typed with Shift+Enter opens no tab: only a symbol has somewhere to open.
         app.run("5", OpenIn::NewTab);

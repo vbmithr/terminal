@@ -181,6 +181,12 @@ pub enum Function {
     Perp,
 }
 
+impl Function {
+    pub(crate) fn is_security_view(&self) -> bool {
+        matches!(self, Self::Chart | Self::Description | Self::Congress | Self::News | Self::OrderBook(_) | Self::Options)
+    }
+}
+
 fn num<T: std::str::FromStr>(t: Option<&&str>) -> Option<T> {
     t.and_then(|s| s.parse().ok())
 }

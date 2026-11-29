@@ -194,7 +194,7 @@ fn ticker_item(key: &str) -> Item {
     Item::new(
         Kind::Ticker,
         key,
-        if name.is_empty() { "Load in the focused chart" } else { name },
+        if name.is_empty() { "Load security" } else { name },
         Target::Run(key.into()),
     )
     .keywords(name)
@@ -254,6 +254,11 @@ impl TerminalApp {
             for key in tr_core::perps::search(q, self.perp_candidates(), 8) {
                 v.push(ticker_item(key));
             }
+            if self.palette.scope == Some(Kind::Ticker) && self.net_hits.0 == q {
+                v.extend(self.net_hits.1.iter().map(|hit| {
+                    Item::new(Kind::Ticker, &hit.key, &hit.name, Target::Run(hit.key.clone()))
+                }));
+            }
             // Whatever the command line would do with the query, offered as-is.
             match command::parse(q) {
                 // An indicator with custom parameters (`SMA 200`, `BB 20 3`).
@@ -263,7 +268,13 @@ impl TerminalApp {
                     let sub = format!("{} · toggle on the chart", spec.name());
                     v.push(Item::new(Kind::Indicator, spec.label(), sub, Target::Run(q.into())));
                 }
-                Some(command::Command::Symbol(key)) => v.push(ticker_item(&key)),
+                Some(command::Command::Symbol(key)) => {
+                    if self.palette.scope != Some(Kind::Ticker)
+                        || command::bare_exchange_symbol(q).is_none_or(|ticker| self.worker.front_candidates(&ticker).is_empty())
+                    {
+                        v.push(ticker_item(&key));
+                    }
+                }
                 // Kept as typed: arguments such as paths and titles are case-sensitive.
                 Some(_) if !offered(&v) => {
                     v.push(Item::new(Kind::Command, q, command::hint(q), Target::Run(q.into())));
@@ -276,9 +287,9 @@ impl TerminalApp {
     }
 
     /// Run a picked item.
-    fn run_palette_target(&mut self, t: Target) {
+    fn run_palette_target(&mut self, t: Target, open_in: super::OpenIn) {
         match t {
-            Target::Run(line) => self.execute(&line),
+            Target::Run(line) => self.run(&line, open_in),
             Target::Hotkey(a) => self.run_hotkey(a),
             Target::Settings(label) => {
                 if let Some(tab) = SettingsTab::ALL.into_iter().find(|t| t.label() == label) {
@@ -306,6 +317,10 @@ impl TerminalApp {
             }
             return;
         }
+        let command_line = Id::new("command-line");
+        if ctx.memory(|m| m.has_focus(command_line)) {
+            ctx.memory_mut(|m| m.surrender_focus(command_line));
+        }
         let (up, down, enter, esc) = ctx.input_mut(|i| {
             let up = i.consume_key(Modifiers::NONE, Key::ArrowUp) || i.consume_key(Modifiers::SHIFT, Key::Tab);
             let down = i.consume_key(Modifiers::NONE, Key::ArrowDown) || i.consume_key(Modifiers::NONE, Key::Tab);
@@ -314,7 +329,9 @@ impl TerminalApp {
             (up, down, enter, esc)
         });
         let keyed = up || down;
-        let scoped = self.palette.scope.is_some();
+        let indicator_picker = self.palette.scope == Some(Kind::Indicator);
+        let security_target = self.palette.security_target;
+        let security_picker = security_target.is_some();
         let screen = ctx.content_rect();
         let mut picked = None;
         let mut close = esc;
@@ -340,8 +357,10 @@ impl TerminalApp {
                     .font(ui_font(16.0))
                     .frame(egui::Frame::NONE)
                     .text_color(text())
-                    .hint_text(if scoped {
+                    .hint_text(if indicator_picker {
                         "Search indicators by name, code or category…"
+                    } else if security_picker {
+                        "Change security in this tab…"
                     } else {
                         "Search commands, tickers, panels, layouts, themes, settings…"
                     })
@@ -359,6 +378,10 @@ impl TerminalApp {
                 }
                 if resp.changed() {
                     self.palette.selected = 0;
+                    let query = self.palette.query.trim();
+                    if security_picker && query.len() >= 2 {
+                        super::queue_search(&mut self.search_pending, &mut self.search_latest, &self.worker, ctx, query.into());
+                    }
                 }
 
                 let items = self.palette_items();
@@ -439,8 +462,10 @@ impl TerminalApp {
                 p.text(
                     pos2(foot.left() + dp(4.0), foot.center().y),
                     egui::Align2::LEFT_CENTER,
-                    if scoped {
+                    if indicator_picker {
                         "↑↓ select   ↵ add/remove   esc close"
+                    } else if security_picker {
+                        "↑↓ select   ↵ change security   esc close"
                     } else {
                         "↑↓ select   ↵ open   esc close"
                     },
@@ -458,19 +483,24 @@ impl TerminalApp {
             })
             .inner;
 
+        let open_in = security_target.map_or(super::OpenIn::Match, super::OpenIn::Retarget);
         if let Some(item) = picked.and_then(|i| results.get(i)).cloned() {
             // The indicator picker stays open to toggle several, and leaves recents alone
             // so rows do not reorder under the selection.
-            if !scoped {
+            if !indicator_picker {
                 self.palette.close();
-                self.palette.record(&item);
+                if !security_picker {
+                    self.palette.record(&item);
+                }
             }
-            self.run_palette_target(item.target);
-        } else if picked.is_some() && !self.palette.query.trim().is_empty() {
+            self.run_palette_target(item.target, open_in);
+        } else if picked.is_some() && !self.palette.query.trim().is_empty()
+            && (!security_picker || matches!(command::parse(self.palette.query.trim()), Some(command::Command::Symbol(_))))
+        {
             // Nothing matched: behave like the command line.
             let line = self.palette.query.trim().to_string();
             self.palette.close();
-            self.execute(&line);
+            self.run(&line, open_in);
         } else if close {
             self.palette.close();
         }

@@ -255,6 +255,25 @@ impl TerminalApp {
 
     /// The Bloomberg command line, drawn as a rounded macOS search field.
     fn command_field(&mut self, ui: &mut Ui, field: Rect) -> bool {
+        if let Some(target) = self.palette.security_target {
+            let label = self.idx(target).map_or_else(
+                || "Change tab security".to_owned(),
+                |i| format!("Change security · {}", self.panes[i].kind.tab_title()),
+            );
+            let painter = ui.painter_at(field);
+            let accent = theme::accent();
+            painter.rect_filled(field, 6.0, theme::control());
+            painter.rect_stroke(field, 6.0, Stroke::new(1.0, accent), StrokeKind::Inside);
+            painter.text(
+                pos2(field.left() + 10.0, field.center().y),
+                Align2::LEFT_CENTER,
+                label,
+                ui_font(12.0),
+                accent,
+            );
+            self.dropdown_pick.clear_if_idle();
+            return false;
+        }
         // A click on a dropdown row is decided here, before anything else: a click takes the
         // field's focus in the frame it completes, and the dropdown is not drawn without focus.
         let (pressed, released, pointer) =
@@ -384,7 +403,7 @@ impl TerminalApp {
             }
             let input = std::mem::take(&mut self.cmd);
             // Shift+Enter opens a symbol in a new tab beside the focused pane instead of in it.
-            let open_in = if enter && shift { OpenIn::NewTab } else { OpenIn::Replace };
+            let open_in = if enter && shift { OpenIn::NewTab } else { OpenIn::Match };
             match self.suggestion.take().and_then(|i| suggestions.get(i)) {
                 Some(pick) => self.run(&pick.key, open_in),
                 None if !input.trim().is_empty() => self.run(&input, open_in),

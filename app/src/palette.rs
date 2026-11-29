@@ -175,6 +175,8 @@ pub struct Palette {
     pub recents: Vec<Item>,
     /// Only items of this kind are offered (the indicator picker).
     pub scope: Option<Kind>,
+    /// The tab whose security the ticker picker will change.
+    pub security_target: Option<crate::worker::PaneId>,
     /// Set when opened, to focus the search field on the next frame.
     pub just_opened: bool,
     path: Option<PathBuf>,
@@ -199,6 +201,7 @@ impl Palette {
         self.query.clear();
         self.selected = 0;
         self.scope = None;
+        self.security_target = None;
     }
 
     /// Open showing only `kind`, searching for `query`.
@@ -214,6 +217,7 @@ impl Palette {
 
     pub fn close(&mut self) {
         self.open = false;
+        self.security_target = None;
     }
 
     pub fn toggle(&mut self) {

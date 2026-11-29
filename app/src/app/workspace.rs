@@ -158,7 +158,8 @@ pub enum LayoutOp {
 enum GroupCmd {
     Activate(PaneId),
     Close(PaneId),
-    Describe(String),
+    Describe(PaneId, String),
+    ChangeSecurity(PaneId),
     CloseOthers(PaneId),
     PopOut(PaneId),
     Add { target: PaneId, zone: Zone, spec: &'static str },
@@ -749,6 +750,27 @@ impl TerminalApp {
         };
     }
 
+    pub(super) fn open_security_picker(&mut self, pane: PaneId) {
+        if self.idx(pane).is_some_and(|i| self.panes[i].kind.follows_symbol()) {
+            self.reveal(pane);
+            self.focus = pane;
+            self.palette.open_scoped(crate::palette::Kind::Ticker, "");
+            self.palette.security_target = Some(pane);
+            self.focus_cmd = false;
+        }
+    }
+
+    pub(super) fn retarget_security(&mut self, pane: PaneId, symbol: &str) {
+        if let Some(i) = self.idx(pane)
+            && self.set_pane_symbol(i, symbol)
+        {
+            match self.panes[i].link {
+                Some(link) => self.broadcast(link, symbol, Some(pane)),
+                None => self.status = tr_data::security(symbol).key(),
+            }
+        }
+    }
+
     /// Load a security: into the focused pane when it follows symbols (and its link group),
     /// else into the focused pane's link group, else into a chart.
     pub(super) fn open_security(&mut self, symbol: &str) {
@@ -756,11 +778,7 @@ impl TerminalApp {
         if let Some(i) = self.idx(self.focus) {
             let link = self.panes[i].link;
             if self.panes[i].kind.follows_symbol() {
-                self.set_pane_symbol(i, &key);
-                match link {
-                    Some(l) => self.broadcast(l, &key, Some(self.focus)),
-                    None => self.status = key,
-                }
+                self.retarget_security(self.focus, &key);
                 return;
             }
             if let Some(l) = link
@@ -787,17 +805,48 @@ impl TerminalApp {
         }
     }
 
-    /// Open `symbol` as a new chart in a new tab beside the focused pane (Shift+Enter), looking
-    /// like the chart being looked at: its timeframe, type and indicators. The tab is on its own,
-    /// not in the focused pane's link group, so the previous symbol stays where it is.
-    pub(super) fn open_security_in_new_tab(&mut self, symbol: &str) {
+    /// Focus a tab for the same function and security, or add an independent tab beside focus.
+    pub(super) fn open_view_tab(&mut self, kind: PaneKind, force_new: bool) {
+        let same = |pane: &Pane| {
+            pane.kind.symbol() == kind.symbol()
+                && match (&pane.kind, &kind) {
+                    (PaneKind::OrderBook(existing), PaneKind::OrderBook(requested)) => existing.depth == requested.depth,
+                    (existing, requested) => std::mem::discriminant(existing) == std::mem::discriminant(requested),
+                }
+        };
+        let existing = if force_new {
+            None
+        } else {
+            self.idx(self.focus)
+                .map(|i| &self.panes[i])
+                .filter(|pane| same(pane))
+                .or_else(|| self.visible_panes().into_iter().map(|i| &self.panes[i]).find(|pane| same(pane)))
+                .or_else(|| self.panes.iter().find(|pane| same(pane)))
+                .map(|pane| pane.id)
+        };
+        self.status = kind.tab_title();
+        if let Some(id) = existing {
+            self.reveal(id);
+            self.focus = id;
+        } else {
+            let target = self.focused_visible();
+            let id = self.new_pane(kind);
+            self.dock_pane(id, target, Zone::Center);
+        }
+        self.last_opened = Some(self.focus);
+    }
+
+    /// A new chart inherits settings from the chart the user is looking at.
+    pub(super) fn open_chart_view(&mut self, symbol: &str, force_new: bool) {
         let key = tr_data::security(symbol).key();
         let settings =
             crate::layouts::chart_settings_like(&key, &self.prefs.panels, self.looked_at_chart_settings().as_ref());
-        let target = self.focused_visible();
-        let id = self.new_pane(PaneKind::from_settings(settings));
-        self.dock_pane(id, target, Zone::Center);
-        self.status = format!("{key} (new tab)");
+        self.open_view_tab(PaneKind::from_settings(settings), force_new);
+    }
+
+    pub(super) fn open_security_in_new_tab(&mut self, symbol: &str) {
+        self.open_chart_view(symbol, true);
+        self.status = format!("{} (new tab)", tr_data::security(symbol).key());
     }
 
     /// The settings of the chart the user is looking at: the focused one, else a visible one, else
@@ -1417,10 +1466,14 @@ impl TerminalApp {
                 "{title}\nDrag to reorder, move or dock · middle-click to close"
             ))
             .context_menu(|ui| {
+                if pane.kind.follows_symbol() && ui.button("Change Security…").clicked() {
+                    cmds.push(GroupCmd::ChangeSecurity(pid));
+                    ui.close();
+                }
                 if let Some(symbol) = pane.kind.symbol()
                     && ui.button(format!("Describe {symbol}")).clicked()
                 {
-                    cmds.push(GroupCmd::Describe(symbol.into()));
+                    cmds.push(GroupCmd::Describe(pid, symbol.into()));
                     ui.close();
                 }
                 tab_menu(ui, pid, link, (ti > 0, ti + 1 < g.panes.len()), cmds);
@@ -1651,7 +1704,12 @@ impl TerminalApp {
                     self.focus = id;
                 }
                 GroupCmd::Close(id) => self.close_pane(id),
-                GroupCmd::Describe(symbol) => self.apply_with_symbol(crate::command::Function::Description, Some(symbol)),
+                GroupCmd::ChangeSecurity(id) => self.open_security_picker(id),
+                GroupCmd::Describe(id, symbol) => {
+                    self.reveal(id);
+                    self.focus = id;
+                    self.open_security_view(&symbol, crate::command::Function::Description, false);
+                }
                 GroupCmd::CloseOthers(id) => {
                     if let Some(path) = self.dock.find(id)
                         && let Some(Node::Tabs { panes, .. }) = self.dock.get(&path)
@@ -1805,6 +1863,21 @@ fn tab_menu(ui: &mut Ui, pid: PaneId, link: Option<Link>, can_move: (bool, bool)
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn change_security_menu_targets_the_tab_that_was_clicked() {
+        let mut app = super::super::tests::test_app();
+        app.run("NVDA GP", super::super::OpenIn::Match);
+        let chart = app.focus;
+        app.run("MSFT DES", super::super::OpenIn::Match);
+        let description = app.focus;
+
+        app.apply_group_cmds(vec![super::GroupCmd::ChangeSecurity(chart)]);
+
+        assert_eq!(app.focus, chart);
+        assert_eq!(app.palette.security_target, Some(chart));
+        assert_ne!(app.palette.security_target, Some(description));
+    }
+
     use super::*;
     use crate::dock::Node;
 

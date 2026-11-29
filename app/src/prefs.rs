@@ -237,6 +237,7 @@ pub enum Action {
     ResetView,
     LogScale,
     Magnet,
+    ChangeSecurity,
     SymbolBack,
     SymbolForward,
     NextTab,
@@ -259,7 +260,7 @@ pub enum Action {
 }
 
 impl Action {
-    pub const ALL: [Action; 58] = [
+    pub const ALL: [Action; 59] = [
         Action::Help,
         Action::Congress,
         Action::Politicians,
@@ -299,6 +300,7 @@ impl Action {
         Action::ResetView,
         Action::LogScale,
         Action::Magnet,
+        Action::ChangeSecurity,
         Action::SymbolBack,
         Action::SymbolForward,
         Action::NextTab,
@@ -363,6 +365,7 @@ impl Action {
             Action::ResetView => "Reset chart view".into(),
             Action::LogScale => "Toggle log scale".into(),
             Action::Magnet => "Toggle magnet".into(),
+            Action::ChangeSecurity => "Change security in this tab".into(),
             Action::SymbolBack => "Previous symbol in this pane".into(),
             Action::SymbolForward => "Next symbol in this pane".into(),
             Action::NextTab => "Next tab in this group".into(),
@@ -393,6 +396,7 @@ impl Action {
             | A::ClosePane
             | A::PopOut
             | A::Settings
+            | A::ChangeSecurity
             | A::SymbolBack
             | A::SymbolForward
             | A::NextTab
@@ -619,6 +623,7 @@ impl Default for Keymap {
         bind(Action::ResetView, "Alt+R");
         bind(Action::LogScale, "Alt+L");
         bind(Action::Magnet, "Alt+M");
+        bind(Action::ChangeSecurity, "Backtick");
         bind(Action::SymbolBack, "Alt+Left");
         bind(Action::SymbolForward, "Alt+Right");
         // Tabs of a group like a browser's; panes by direction beside the other ⌘⌥ workspace keys.
@@ -834,6 +839,7 @@ mod tests {
         assert_eq!(k.action_for(Key::Num0, Modifiers::COMMAND), Some(Action::NewSearch));
         assert_eq!(k.action_for(Key::Num3, Modifiers::ALT), Some(Action::Layout3));
         assert_eq!(k.action_for(Key::K, Modifiers::COMMAND), Some(Action::CommandPalette));
+        assert_eq!(k.action_for(Key::Backtick, Modifiers::NONE), Some(Action::ChangeSecurity));
         assert_eq!(k.action_for(Key::ArrowLeft, Modifiers::ALT), Some(Action::SymbolBack));
         assert_eq!(k.action_for(Key::ArrowRight, Modifiers::ALT), Some(Action::SymbolForward));
         assert_eq!(k.action_for(Key::PageDown, Modifiers::COMMAND), Some(Action::NextTab));

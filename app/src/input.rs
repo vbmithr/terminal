@@ -168,13 +168,16 @@ pub fn route_action(p: Press, cx: &Context, keymap: &Keymap, applies: impl Fn(Ac
     let chorded = p.mods.command || p.mods.ctrl || p.mods.alt;
     let letter = !chorded && types_text(p.key);
     let in_command_line = cx.keyboard == Keyboard::CommandLine;
+    if action == Action::ChangeSecurity && applies(action) {
+        return ActionRoute::Run { action, types_text: letter };
+    }
     // A plain key while text is being typed is the text's: Tab cycles the dropdown, the letters spell. Text
     // left in a line nobody is typing into holds back only a key that would type something, not
     // Tab or an F-key.
     if !chorded && cx.cmd_has_text && (in_command_line || letter) {
         return ActionRoute::None;
     }
-    // A letter binding never fires while the command line is being typed into.
+    // Ordinary letter bindings stay out of the command line.
     if letter && in_command_line {
         return ActionRoute::None;
     }

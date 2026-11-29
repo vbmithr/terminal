@@ -230,8 +230,8 @@ impl TerminalApp {
                 ui,
                 "Type anywhere to start a command: <SECURITY> [<FUNCTION>] then Enter. Matches across \
                  every asset class appear as you type. Use Up/Down or Tab (Shift+Tab back) to highlight a match, then click it or press Right or Enter to complete. \
-                 Press Enter to run the completed command. Shift+Enter opens the \
-                 security in a new tab beside the current one instead of replacing it, and Alt+Left and \
+                 Press Enter to run the completed command. A ticker opens its chart, and security functions focus a matching tab or open one. \
+                 Shift+Enter opens another tab. Press backtick to change the focused tab’s security. Alt+Left and \
                  Alt+Right step the focused pane back and forward through the symbols it showed. Ctrl+PageDown \
                  and Ctrl+PageUp move between the tabs of a group (add Shift to move the tab itself), \
                  Ctrl+Alt+Arrows between panes by \
