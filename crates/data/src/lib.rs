@@ -34,6 +34,9 @@ use tr_core::{AssetClass, Bar, Security, Timeframe, catalog};
 /// Latest quote for a symbol.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Quote {
+    /// The service that supplied the quote, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
     pub symbol: String,
     pub last: f64,
     pub prev_close: f64,
@@ -325,6 +328,13 @@ pub trait MarketData: Send + Sync {
     /// oldest bar already held.
     async fn history(&self, symbol: &str, tf: Timeframe, end: Option<i64>, limit: usize) -> Result<Vec<Bar>>;
 
+    /// Historical bars together with the provider that supplied them.
+    async fn sourced_history(
+        &self, symbol: &str, tf: Timeframe, end: Option<i64>, limit: usize,
+    ) -> Result<(Vec<Bar>, String)> {
+        Ok((self.history(symbol, tf, end, limit).await?, self.name().to_string()))
+    }
+
     /// Latest quotes for `symbols`. The default derives them from daily history.
     async fn quotes(&self, symbols: &[String]) -> Result<Vec<Quote>> {
         let mut out = Vec::with_capacity(symbols.len());
@@ -332,7 +342,7 @@ pub trait MarketData: Send + Sync {
             let bars = self.history(s, Timeframe::D1, None, 2).await?;
             if let Some(last) = bars.last() {
                 let prev = if bars.len() > 1 { bars[bars.len() - 2].close } else { last.open };
-                out.push(Quote { symbol: s.clone(), last: last.close, prev_close: prev, ts: last.ts, spark: vec![], detail: None });
+                out.push(Quote { source: Some(self.name().into()), symbol: s.clone(), last: last.close, prev_close: prev, ts: last.ts, spark: vec![], detail: None });
             }
         }
         Ok(out)
@@ -418,6 +428,12 @@ impl<P: MarketData> MarketData for Fallback<P> {
 
     async fn history(&self, symbol: &str, tf: Timeframe, end: Option<i64>, limit: usize) -> Result<Vec<Bar>> {
         self.primary.history(symbol, tf, end, limit).await
+    }
+
+    async fn sourced_history(
+        &self, symbol: &str, tf: Timeframe, end: Option<i64>, limit: usize,
+    ) -> Result<(Vec<Bar>, String)> {
+        self.primary.sourced_history(symbol, tf, end, limit).await
     }
 
     async fn quotes(&self, symbols: &[String]) -> Result<Vec<Quote>> {
@@ -676,7 +692,7 @@ mod tests {
 
     #[test]
     fn quote_change() {
-        let q = Quote { symbol: "X".into(), last: 110.0, prev_close: 100.0, ts: 0, spark: vec![], detail: None };
+        let q = Quote { source: None, symbol: "X".into(), last: 110.0, prev_close: 100.0, ts: 0, spark: vec![], detail: None };
         assert_eq!(q.change(), 10.0);
         assert!((q.change_pct() - 10.0).abs() < 1e-9);
     }

@@ -40,7 +40,7 @@ pub fn change_text(sec: &Security, q: &Quote) -> String {
     }
 }
 
-fn sparkline(ui: &Ui, rect: Rect, values: &[f64], color: Color32) {
+pub(crate) fn sparkline(ui: &Ui, rect: Rect, values: &[f64], color: Color32) {
     let v: Vec<f64> = values.iter().copied().filter(|x| x.is_finite()).collect();
     if v.len() < 2 {
         return;
@@ -379,9 +379,9 @@ mod tests {
 
     #[test]
     fn change_formatting() {
-        let q = Quote { symbol: "US10Y Govt".into(), last: 4.25, prev_close: 4.22, ts: 0, spark: vec![], detail: None };
+        let q = Quote { source: None, symbol: "US10Y Govt".into(), last: 4.25, prev_close: 4.22, ts: 0, spark: vec![], detail: None };
         assert_eq!(change_text(&Security::parse("US10Y Govt").unwrap(), &q), "+3.0bp");
-        let q = Quote { symbol: "EURUSD Curncy".into(), last: 1.0912, prev_close: 1.0900, ts: 0, spark: vec![], detail: None };
+        let q = Quote { source: None, symbol: "EURUSD Curncy".into(), last: 1.0912, prev_close: 1.0900, ts: 0, spark: vec![], detail: None };
         assert_eq!(change_text(&Security::parse("EURUSD Curncy").unwrap(), &q), "+0.0012");
     }
 

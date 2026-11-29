@@ -80,6 +80,7 @@ pub struct ChartState {
     pub compare: Option<String>,
 
     bars: Arc<Vec<Bar>>,
+    source: Option<String>,
     gpu: Option<SeriesGpu>,
     generation: u64,
     viewport: Option<Viewport>,
@@ -146,6 +147,7 @@ impl ChartState {
             exhausted: false,
             error: None,
             stale: None,
+            source: None,
             built: Vec::new(),
             compare_line: None,
             compare_scale: 1.0,
@@ -174,6 +176,7 @@ impl ChartState {
         self.exhausted = false;
         self.error = None;
         self.stale = None;
+        self.source = None;
         self.viewport = None;
         self.manual_scale = None;
         self.glide = None;
@@ -393,6 +396,7 @@ impl ChartState {
         generation: u64,
         bars: Arc<Vec<Bar>>,
         gpu: SeriesGpu,
+        source: Option<String>,
         prepended: usize,
         exhausted: bool,
         full: bool,
@@ -401,6 +405,9 @@ impl ChartState {
     ) {
         if generation != self.generation {
             return;
+        }
+        if full {
+            self.source = source;
         }
         if live {
             self.last_live = Some(std::time::Instant::now());
@@ -641,8 +648,37 @@ impl ChartState {
             mono(10.5),
             status_color,
         );
+        let mut status_left = status.left();
+        if let (Some(source), Some(first), Some(last)) = (&self.source, self.bars.first(), self.bars.last())
+            && let (Some(first), Some(last)) =
+                (chrono::DateTime::from_timestamp(first.ts, 0), chrono::DateTime::from_timestamp(last.ts, 0))
+        {
+            let date_fmt = if self.tf.is_intraday() { "%Y-%m-%d %H:%M" } else { "%Y-%m-%d" };
+            let tooltip = format!(
+                "{} bars from {source}\nFirst loaded bar {} UTC\nLatest loaded bar {} UTC",
+                self.tf.label(), first.format(date_fmt), last.format(date_fmt),
+            );
+            let font = mono(10.5);
+            let full = format!("{source} · {}", last.format(date_fmt));
+            let room = status.left() - rx - 16.0;
+            let full_galley = painter.layout_no_wrap(full, font.clone(), muted());
+            let galley = if full_galley.size().x <= room {
+                full_galley
+            } else {
+                painter.layout_no_wrap(source.clone(), font, muted())
+            };
+            if galley.size().x <= room {
+                let origin = pos2(status.left() - 10.0 - galley.size().x, range_row.center().y - galley.size().y / 2.0);
+                let r = Rect::from_min_size(origin, galley.size());
+                painter.galley(origin, galley, muted());
+                ui.interact(r, ui.id().with((self.id, "history-source")), Sense::hover()).on_hover_text(tooltip);
+                status_left = r.left();
+            } else {
+                ui.interact(status, ui.id().with((self.id, "history-source")), Sense::hover()).on_hover_text(tooltip);
+            }
+        }
         if let Some(target) = self.switch_to {
-            let room = status.left() - 12.0 - (rx + 10.0);
+            let room = status_left - 12.0 - (rx + 10.0);
             clicked |= self.switch_chip(ui, &painter, pos2(rx + 10.0, range_row.center().y), room, target);
         }
 
@@ -765,6 +801,7 @@ impl ChartState {
                 symbol: self.symbol.clone(),
                 tf: self.tf,
                 existing: self.bars.clone(),
+                source: self.source.clone().unwrap_or_default(),
                 limit: initial_limit(self.tf),
             });
         }

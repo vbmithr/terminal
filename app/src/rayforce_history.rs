@@ -178,7 +178,7 @@ pub struct Upstream {
 /// names, and every row.
 #[derive(Debug, Default)]
 pub struct Served {
-    keys: HashMap<String, ListingRef>,
+    keys: HashMap<String, usize>,
     /// Each key's kind, as the front qualifies it: what a listing can be asked at depends on it.
     kinds: HashMap<String, String>,
     /// The keys of the listings the reference-data service describes: their loaders are daily so far, so
@@ -192,7 +192,7 @@ pub struct Served {
 
 impl Served {
     fn from_rows(rows: Vec<Listing>) -> Self {
-        let keys = rows.iter().filter_map(|row| row.alias().map(|alias| (alias, row.reference()))).collect();
+        let keys = rows.iter().enumerate().filter_map(|(i, row)| row.alias().map(|alias| (alias, i))).collect();
         let kinds = rows.iter().filter_map(|row| row.alias().map(|alias| (alias, row.kind.clone()))).collect();
         // Daily only: a listing the reference-data service describes, unless the front says it has intraday bars.
         let daily = rows.iter().filter(|row| row.daily_only()).filter_map(Listing::alias).collect();
@@ -202,6 +202,10 @@ impl Served {
             .filter_map(Listing::alias)
             .collect();
         Self { keys, kinds, daily, live, rows }
+    }
+
+    fn listing(&self, key: &str) -> Option<&Listing> {
+        self.keys.get(key).map(|&i| &self.rows[i])
     }
 
     /// The keys of the listings whose own symbol is `ticker`, in any case, sorted.
@@ -254,7 +258,7 @@ pub fn quote_of(key: &str, closes: &Closes) -> Option<Quote> {
     let &(ts, last) = closes.points.last()?;
     let prev_close = closes.points.len().checked_sub(2).map_or(last, |i| closes.points[i].1);
     let spark = closes.points.iter().rev().take(8).rev().map(|&(_, close)| close).collect();
-    Some(Quote { symbol: key.to_string(), last, prev_close, ts, spark, detail: None })
+    Some(Quote { source: Some("Rayforce daily closes".into()), symbol: key.to_string(), last, prev_close, ts, spark, detail: None })
 }
 
 /// The Treasury curve now, a month ago and a year ago from each tenor's daily closes: `series` is
@@ -311,6 +315,14 @@ impl History {
     /// the interface thread to decide with. False until the front has been asked once.
     pub fn knows(&self, key: &str) -> bool {
         self.served.lock().expect("served lock").as_ref().is_some_and(|(_, served)| served.keys.contains_key(key))
+    }
+
+    /// The same listing used for history requests, with the age of the cached listing table.
+    /// Quote requests refresh that table on the worker. This lookup does no I/O.
+    pub fn cached_listing(&self, key: &str) -> Option<(Listing, std::time::Duration)> {
+        let cached = self.served.lock().expect("served lock");
+        let (at, served) = cached.as_ref()?;
+        Some((served.listing(key)?.clone(), at.elapsed()))
     }
 
     /// The keys of the listings whose symbol is `ticker`, from what the front last said (never a
@@ -377,7 +389,7 @@ impl History {
     pub async fn quotes(&self, keys: &[String]) -> anyhow::Result<Quoted> {
         let Some(served) = self.served().await else { return Ok(Quoted::default()) };
         let asked: Vec<(&String, ListingRef)> =
-            keys.iter().filter_map(|key| served.keys.get(key).map(|listing| (key, listing.clone()))).collect();
+            keys.iter().filter_map(|key| served.listing(key).map(|listing| (key, listing.reference()))).collect();
         let (live, daily): (Vec<_>, Vec<_>) = asked
             .into_iter()
             .partition(|(key, _)| served.live.contains(*key));
@@ -417,6 +429,7 @@ impl History {
                     .map(|c| c.points.iter().rev().take(8).rev().map(|&(_, close)| close).collect())
                     .unwrap_or_default();
                 quotes.push(Quote {
+                    source: Some("Rayforce front".into()),
                     symbol: (*key).clone(),
                     last: row.last,
                     prev_close: row.prev_close,
@@ -436,7 +449,7 @@ impl History {
         let served = self.served().await.context("the Rayforce front could not be asked what it serves")?;
         let tenors: Vec<(String, f64, ListingRef)> = tr_core::catalog::treasury_curve()
             .into_iter()
-            .filter_map(|l| Some((l.ticker.to_string(), l.tenor_years?, served.keys.get(&l.key())?.clone())))
+            .filter_map(|l| Some((l.ticker.to_string(), l.tenor_years?, served.listing(&l.key())?.reference())))
             .collect();
         anyhow::ensure!(!tenors.is_empty(), "the Rayforce front lists no Treasury yields");
         let closes = self.closes(tenors.iter().map(|(_, _, l)| l.clone()).collect(), Timeframe::D1, CURVE_CLOSES).await?;
@@ -471,7 +484,7 @@ impl History {
 
     /// The listing a market key names, from the front's list.
     async fn resolve(&self, key: &str) -> Option<ListingRef> {
-        self.served().await?.keys.get(key).cloned()
+        self.served().await?.listing(key).map(Listing::reference)
     }
 
     /// Suggestions from the front's listings for what is typed, for the dropdown.
@@ -1145,7 +1158,8 @@ mod tests {
             eprintln!("skipping the Rayforce integration test: rayforce is not on PATH");
             return;
         };
-        let keys = Served::from_rows(listing_rows("127.0.0.1", port).expect("listings")).keys;
+        let served = Served::from_rows(listing_rows("127.0.0.1", port).expect("listings"));
+        let keys: HashMap<_, _> = served.keys.iter().map(|(key, &i)| (key.clone(), served.rows[i].reference())).collect();
         assert_eq!(
             keys,
             HashMap::from([
@@ -1355,6 +1369,7 @@ mod tests {
     fn a_quote_is_made_of_the_newest_closes() {
         let points: Vec<(i64, f64)> = (0..10).map(|i| (1_000 + i * 86_400, 4.0 + i as f64 / 100.0)).collect();
         let quote = quote_of("US10Y Govt", &closes_of("UST", "US10Y", &points)).expect("a quote");
+        assert_eq!(quote.source.as_deref(), Some("Rayforce daily closes"));
         assert_eq!(quote.symbol, "US10Y Govt");
         assert_eq!((quote.last, quote.prev_close, quote.ts), (4.09, 4.08, 1_000 + 9 * 86_400));
         assert_eq!(quote.spark, (2..10).map(|i| 4.0 + i as f64 / 100.0).collect::<Vec<_>>(), "the last eight");
@@ -1556,7 +1571,7 @@ mod tests {
             ["US10Y Govt", "SPX Index", "EURUSD Curncy", "CL1 Comdty", "BTCUSDT BIN Curncy"].map(|k| Some(k.to_string())),
             "the crypto spot keeps its venue"
         );
-        assert_eq!(served.keys.get("US10Y Govt"), Some(&rows[0].reference()), "the key finds the {{UST US10Y}} dict");
+        assert_eq!(served.listing("US10Y Govt").map(Listing::reference), Some(rows[0].reference()), "the key finds the {{UST US10Y}} dict");
         let hit = |query: &str| served.hits(query, 8).into_iter().next().expect("a hit");
         let (us, spx, eur, cl, btc) = (hit("us10"), hit("s&p"), hit("euro"), hit("wti"), hit("btcusdt"));
         assert_eq!((us.key.as_str(), us.name.as_str(), us.class), ("US10Y Govt", "US Treasury 10 Year", AssetClass::Govt));
@@ -1593,6 +1608,11 @@ mod tests {
             vec!["BTCUSDT BFU Perp".to_string(), "BTCUSDT BIN Curncy".to_string()]
         );
         assert_eq!(served.candidates("btcusdt").len(), 2, "in any case");
+        let perp = served.listing("BTCUSDT BFU Perp").expect("perp");
+        let spot = served.listing("BTCUSDT BIN Curncy").expect("spot");
+        assert_eq!((&*perp.venue, &*perp.kind, &*perp.margin), ("BFU", "perp", "USDT"));
+        assert_eq!((&*spot.venue, &*spot.kind, &*spot.margin), ("BIN", "spot", ""));
+        assert!(served.listing("BTCUSDT").is_none());
         assert!(served.candidates("NEWUSDT").is_empty(), "unknown kind, no key");
         assert!(served.candidates("ZZZ").is_empty());
     }

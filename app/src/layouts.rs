@@ -77,6 +77,7 @@ pub enum PaneSettings {
         filter: Option<FeedSettings>,
     },
     Ticker(String),
+    Description(String),
     Profile(String),
     Politicians,
     Alerts,

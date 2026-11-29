@@ -273,17 +273,23 @@ impl CryptoProvider {
     }
 
     pub async fn history(&self, sec: &Security, tf: Timeframe, end: Option<i64>, limit: usize) -> Result<Vec<Bar>> {
+        self.sourced_history(sec, tf, end, limit).await.map(|(bars, _)| bars)
+    }
+
+    pub(crate) async fn sourced_history(
+        &self, sec: &Security, tf: Timeframe, end: Option<i64>, limit: usize,
+    ) -> Result<(Vec<Bar>, String)> {
         let symbol = binance_symbol(sec);
         let mut last_err = None;
         for host in BINANCE_REST {
             match self.binance_history(host, &symbol, tf, end, limit).await {
-                Ok(b) if !b.is_empty() => return Ok(b),
+                Ok(b) if !b.is_empty() => return Ok((b, "Binance".into())),
                 Ok(_) => last_err = Some(anyhow!("{host}: no klines for {symbol}")),
                 Err(e) => last_err = Some(e),
             }
         }
         match self.coinbase_history(&coinbase_product(sec), tf, end, limit).await {
-            Ok(b) if !b.is_empty() => Ok(b),
+            Ok(b) if !b.is_empty() => Ok((b, "Coinbase".into())),
             Ok(_) => Err(last_err.unwrap_or_else(|| anyhow!("no crypto data for {}", sec.ticker))),
             Err(e) => Err(e.context(format!("binance: {}", last_err.map(|e| e.to_string()).unwrap_or_default()))),
         }
@@ -302,16 +308,16 @@ impl CryptoProvider {
                 break;
             }
         }
-        let now = chrono::Utc::now().timestamp();
+        let observed = chrono::Utc::now().timestamp();
         let mut out = Vec::new();
         for (key, sec) in secs {
             let sym = binance_symbol(sec);
             let hit = rows.as_ref().and_then(|r| r.iter().find(|(s, _, _)| *s == sym).map(|(_, l, o)| (*l, *o)));
-            let (last, prev) = match hit {
-                Some(x) => x,
+            let ((last, prev), source, observed) = match hit {
+                Some(x) => (x, "Binance", observed),
                 None => match self.get(&format!("{COINBASE_REST}/products/{}/stats", coinbase_product(sec)), &[]).await
                 {
-                    Ok(t) => parse_coinbase_stats(&t)?,
+                    Ok(t) => (parse_coinbase_stats(&t)?, "Coinbase", chrono::Utc::now().timestamp()),
                     Err(_) => continue,
                 },
             };
@@ -321,7 +327,7 @@ impl CryptoProvider {
                 .await
                 .map(|b| b.iter().map(|x| x.close).collect())
                 .unwrap_or_default();
-            out.push(Quote { symbol: key.clone(), last, prev_close: prev, ts: now, spark, detail: None });
+            out.push(Quote { source: Some(source.into()), symbol: key.clone(), last, prev_close: prev, ts: observed, spark, detail: None });
         }
         if out.is_empty() && !secs.is_empty() {
             bail!("no crypto quotes available");

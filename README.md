@@ -46,7 +46,9 @@ gets the native title bar with traffic lights, window vibrancy behind the sideba
 - **Command line and search** — `<SECURITY> [<FUNCTION>]`, run with Enter; typing anywhere
   starts a command, with a live interpretation underneath (`5` → "Interval 5 minutes") and symbol
   matches across all asset classes (catalog instantly, plus Yahoo search after a short pause);
-  ↑/↓, Tab, Enter; history with ↑/↓. `SECF gold cmdty` opens a full search panel.
+  ↑/↓ selects and Tab and Shift+Tab cycle. Click a match or press Right or Enter on a highlighted match
+  to insert its key. Press Enter to run the completed command.
+  ↑/↓ browses history when there are no matches. `SECF gold cmdty` opens a full search panel.
 - **Charts** — GPU-rendered candles, OHLC bars, line and area; 1m, 5m, 15m, 30m, 1H, 4H, 1D, 1W,
   1M plus quick ranges (1D … ALL); volume; 151 indicators; `CMP <SYM>` compare; log scale;
   crosshair with OHLC legend; smooth pan and zoom over a million bars. Chart history comes from
@@ -239,6 +241,8 @@ Settings › Hotkeys. On Linux and Windows ⌘ is Ctrl and ⌥ is Alt.
 | `5` `1H` `D` `1W` `1M` · `YTD` `5Y` `ALL` | interval · quick range |
 | `RSI` `MACD` `SMA 200` `BB 20 2.5` · `IND` `IND VOLUME` · `CLEAR` | toggle any of the 151 indicators (optional parameters) · indicator picker · remove all |
 | `CMP MSFT` · `LOG` · `CANDLE` `BAR` `LINE` `AREA` | compare · log scale · chart type |
+| `AAPL GP` · `GP` | price chart for the named or active security |
+| `AAPL DES` · `DES` | security description and market snapshot for the named or active security. Also available from a security tab’s context menu. |
 | `AAPL OMON` · `AAPL CN` · `BTCUSD CRNCY OB` · `WEI` · `GC` · `SECF <query>` | options · news · order book · world markets · yield curve · search |
 | `CONG` · `NVDA CONG` · `POL PELOSI` · `TRACK PELOSI` · `ALERTS` · `REFRESH` | Congress feed · who traded it · profile · track · alerts · refresh |
 | `NEW BOOK` · `SPLIT DOWN NEWS` · `POP` · `LINK GREEN` · `CLOSE` | add, split, pop out, link, close panes |

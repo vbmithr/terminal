@@ -89,6 +89,7 @@ pub enum PaneKind {
     News(Box<NewsPane>),
     OrderBook(Box<BookPane>),
     Options(Box<OptionsPane>),
+    Description { symbol: String, fetched: Option<Instant> },
     Settings,
 }
 
@@ -217,6 +218,7 @@ impl PaneKind {
                 None => "Top News".into(),
             },
             PaneKind::OrderBook(b) => format!("{} Depth", short(&b.symbol)),
+            PaneKind::Description { symbol, .. } => symbol.clone(),
             PaneKind::Options(o) => format!("{} Options", short(&o.symbol)),
             PaneKind::Settings => "Settings".into(),
         }
@@ -237,6 +239,7 @@ impl PaneKind {
             PaneKind::News(_) => "CN",
             PaneKind::OrderBook(_) => "OB",
             PaneKind::Options(_) => "OMON",
+            PaneKind::Description { .. } => "DES",
             PaneKind::Settings => "PDF",
         }
     }
@@ -248,6 +251,7 @@ impl PaneKind {
             PaneKind::Ticker { symbol, .. } => Some(symbol),
             PaneKind::News(n) => n.symbol.as_deref(),
             PaneKind::OrderBook(b) => Some(&b.symbol),
+            PaneKind::Description { symbol, .. } => Some(symbol),
             PaneKind::Options(o) => Some(&o.symbol),
             _ => None,
         }
@@ -261,6 +265,7 @@ impl PaneKind {
                 | PaneKind::News(_)
                 | PaneKind::OrderBook(_)
                 | PaneKind::Options(_)
+                | PaneKind::Description { .. }
         )
     }
 
@@ -295,6 +300,7 @@ impl PaneKind {
                 PaneSettings::OrderBook { symbol: b.symbol.clone(), depth: b.depth, group: b.group }
             }
             PaneKind::Settings => PaneSettings::Settings,
+            PaneKind::Description { symbol, .. } => PaneSettings::Description(symbol.clone()),
             PaneKind::Options(o) => {
                 PaneSettings::Options { symbol: o.symbol.clone(), strikes: o.strikes, greeks: o.show_greeks }
             }
@@ -341,6 +347,7 @@ impl PaneKind {
                 PaneKind::OrderBook(Box::new(BookPane::new(&symbol, depth, group)))
             }
             PaneSettings::Settings => PaneKind::Settings,
+            PaneSettings::Description(symbol) => PaneKind::Description { symbol, fetched: None },
             PaneSettings::Options { symbol, strikes, greeks } => {
                 PaneKind::Options(Box::new(OptionsPane::new(&symbol, strikes, greeks)))
             }
@@ -771,25 +778,32 @@ impl TerminalApp {
     /// Run a command line; a symbol in it opens where `open_in` says (Enter replaces the focused
     /// pane's symbol, Shift+Enter opens a new tab beside it).
     fn run(&mut self, input: &str, open_in: OpenIn) {
-        // A bare word the front lists as a symbol (`BTCUSDT`) is that listing when it is the only
-        // one, and a question when the same symbol is listed on several venues or kinds: nothing
-        // is opened by guessing a venue.
-        if let Some(ticker) = command::bare_exchange_symbol(input) {
+        let mut parsed = command::parse(input);
+        // Resolve venue-qualified listings the same way for a bare symbol and for DES.
+        let words: Vec<_> = input.split_whitespace().collect();
+        let exchange_word = match (&parsed, words.as_slice()) {
+            (Some(Command::SymbolFunction(_, Function::Chart | Function::Description)), [ticker, _]) => ticker,
+            _ => input,
+        };
+        if let Some(ticker) = command::bare_exchange_symbol(exchange_word) {
             let keys = self.worker.front_candidates(&ticker);
             match keys.as_slice() {
                 [] => {}
                 [key] => {
-                    self.cmd_history.push(input.trim().to_string());
-                    self.dispatch(Command::Symbol(key.clone()), open_in);
-                    return;
+                    parsed = Some(match parsed {
+                        Some(Command::SymbolFunction(_, f @ (Function::Chart | Function::Description))) => {
+                            Command::SymbolFunction(key.clone(), f)
+                        }
+                        _ => Command::Symbol(key.clone()),
+                    });
                 }
                 several => {
-                    self.status = format!("{ticker} is listed as {}: type one of them", several.join(", "));
+                    self.status = format!("{ticker} is listed as {}: choose a listing", several.join(", "));
                     return;
                 }
             }
         }
-        let Some(cmd) = command::parse(input) else {
+        let Some(cmd) = parsed else {
             self.status = format!("Unknown command: {input}  (HELP lists functions)");
             return;
         };
@@ -826,6 +840,12 @@ impl TerminalApp {
             Command::SymbolFunction(s, Function::Options) => {
                 self.open_panel(PaneKind::Options(Box::new(OptionsPane::new(&s, 12, true))));
                 self.status = format!("{s}: option chain");
+            }
+            Command::SymbolFunction(s, Function::Chart) if open_in == OpenIn::NewTab => {
+                self.open_security_in_new_tab(&s);
+            }
+            Command::SymbolFunction(s, f @ (Function::Chart | Function::Description)) => {
+                self.apply_with_symbol(f, Some(s));
             }
             Command::SymbolFunction(s, Function::Perp) => self.open_perp(Some(s)),
             Command::SymbolFunction(s, f @ (Function::NewPanel(_) | Function::Split { .. })) => {
@@ -927,6 +947,17 @@ impl TerminalApp {
                     };
                 }
             }
+            Function::Chart => {
+                let symbol = symbol.or_else(|| self.focused_symbol()).unwrap_or_else(|| "AAPL US Equity".into());
+                self.open_chart(&symbol);
+            }
+            Function::Description => {
+                if let Some(symbol) = symbol.or_else(|| self.focused_symbol()) {
+                    self.open_panel(PaneKind::Description { symbol, fetched: None });
+                } else {
+                    self.status = "Enter a security followed by DES, such as AAPL DES".into();
+                }
+            }
             Function::Options => {
                 let sym = self.optionable_symbol();
                 self.open_panel(PaneKind::Options(Box::new(OptionsPane::new(&sym, 12, true))));
@@ -983,13 +1014,13 @@ impl TerminalApp {
     fn drain(&mut self) {
         while let Ok(r) = self.worker.rx.try_recv() {
             match r {
-                Response::History { pane, generation, symbol, tf, bars, gpu, prepended, exhausted, full, live } => {
+                Response::History { pane, generation, symbol, tf, bars, gpu, source, prepended, exhausted, full, live } => {
                     let worker = &self.worker;
                     if let Some(PaneKind::Chart(c)) = self.panes.iter_mut().find(|p| p.id == pane).map(|p| &mut p.kind)
                         && c.symbol == symbol
                         && c.tf == tf
                     {
-                        c.on_history(generation, bars, gpu, prepended, exhausted, full, live, worker);
+                        c.on_history(generation, bars, gpu, source, prepended, exhausted, full, live, worker);
                     }
                 }
                 Response::HistoryError { pane, generation, error } => {
@@ -1463,6 +1494,10 @@ impl TerminalApp {
                     n.fetched = Some(Instant::now());
                     self.worker.send(Request::News { pane: p.id, symbol: n.symbol.clone() });
                 }
+                PaneKind::Description { symbol, fetched } if fetched.is_none_or(|t| t.elapsed() > Duration::from_secs(20)) => {
+                    *fetched = Some(Instant::now());
+                    self.worker.send(Request::Quotes(vec![symbol.clone()]));
+                }
                 PaneKind::Options(o) if o.fetched.is_none_or(|t| t.elapsed() > Duration::from_secs(30)) => {
                     o.fetched = Some(Instant::now());
                     self.worker.send(Request::Options {
@@ -1771,7 +1806,7 @@ mod tests {
 
     /// The real app over the sample provider and a throwaway data folder (tests never touch the
     /// user's), with its first chart focused.
-    fn test_app() -> TerminalApp {
+    pub(super) fn test_app() -> TerminalApp {
         let ctx = egui::Context::default();
         let provider: tr_data::Provider = std::sync::Arc::new(tr_data::sample::SampleProvider::default());
         let worker = Worker::spawn(ctx.clone(), provider).expect("worker");
@@ -1783,6 +1818,32 @@ mod tests {
 
     fn symbol_of(app: &TerminalApp, id: PaneId) -> Option<String> {
         app.idx(id).and_then(|i| app.panes[i].kind.symbol().map(str::to_string))
+    }
+
+    #[test]
+    fn gp_charts_the_active_or_explicit_security_from_a_non_chart_pane() {
+        let mut app = test_app();
+        app.execute("MSFT DES");
+        app.execute("GP");
+        assert!(app.focused_is_chart());
+        assert_eq!(app.focused_symbol().as_deref(), Some("MSFT US Equity"));
+
+        app.execute("DES");
+        app.execute("AAPL US Equity GP");
+        assert!(app.focused_is_chart());
+        assert_eq!(app.focused_symbol().as_deref(), Some("AAPL US Equity"));
+    }
+
+    #[test]
+    fn description_uses_the_active_security_or_an_explicit_key() {
+        let mut app = test_app();
+        let active = symbol_of(&app, app.focus).expect("active security");
+        app.execute("DES");
+        let pane = &app.panes[app.idx(app.focus).expect("description pane")];
+        assert!(matches!(&pane.kind, PaneKind::Description { symbol, .. } if *symbol == active));
+        app.execute("MSFT US Equity DES");
+        let pane = &app.panes[app.idx(app.focus).expect("description pane")];
+        assert!(matches!(&pane.kind, PaneKind::Description { symbol, .. } if symbol == "MSFT US Equity"));
     }
 
     /// Shift+Enter opens the symbol as a new chart in a new tab, looking like the chart it was
@@ -2210,7 +2271,7 @@ mod tests {
     /// it as current. Listed instruments keep theirs, as before.
     #[test]
     fn perps_left_out_of_an_answer_lose_their_old_quote() {
-        let q = |s: &str, last: f64| Quote { symbol: s.into(), last, prev_close: last, ts: 0, spark: vec![], detail: None };
+        let q = |s: &str, last: f64| Quote { source: None, symbol: s.into(), last, prev_close: last, ts: 0, spark: vec![], detail: None };
         let mut shown: HashMap<String, Quote> =
             [q("xyz:AAPL", 336.0), q("xyz:GOLD", 3958.0), q("AAPL US Equity", 336.5)]
                 .map(|x| (x.symbol.clone(), x))

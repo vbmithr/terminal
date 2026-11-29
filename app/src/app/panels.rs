@@ -6,9 +6,91 @@ use tr_data::OrderBook;
 use super::{PaneKind, TerminalApp};
 use crate::congress_view::{self, Action};
 use crate::markets_view;
+use crate::rayforce_history::Listing;
 use crate::theme::{self, amber, dp, mono, muted, text, ui_font};
 use crate::widgets;
 use crate::worker::Request;
+
+fn description(
+    ui: &mut Ui,
+    symbol: &str,
+    listing: Option<(Listing, std::time::Duration)>,
+    quote: Option<&tr_data::Quote>,
+) -> Vec<Action> {
+    let security = tr_data::security(symbol);
+    let mut actions = Vec::new();
+    egui::ScrollArea::vertical().show(ui, |ui| {
+        let name = listing.as_ref().map(|(listing, _)| listing.name.as_str()).filter(|name| !name.is_empty());
+        if let Some(name) = name.or_else(|| security.name()) {
+            ui.heading(name);
+        }
+        ui.label(RichText::new(symbol).color(amber()));
+        if let Some(quote) = quote {
+            ui.heading(format!("{}   {:+.2}%", quote.last, quote.change_pct()));
+            if quote.spark.len() > 1 {
+                let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), dp(64.0)), Sense::hover());
+                markets_view::sparkline(ui, rect, &quote.spark, amber());
+            }
+            let source = quote.source.as_deref().unwrap_or("Unknown source");
+            let snapshot = if let Some(ts) = chrono::DateTime::from_timestamp(quote.ts, 0).filter(|_| quote.ts > 0) {
+                format!("{source} · Snapshot {}", ts.format("%Y-%m-%d %H:%M:%S UTC"))
+            } else {
+                format!("{source} · Snapshot time unavailable")
+            };
+            ui.label(RichText::new(snapshot).color(muted()));
+            for line in quote.detail_lines(4, chrono::Utc::now().timestamp()) {
+                ui.label(line);
+            }
+        } else {
+            ui.label(RichText::new("No market snapshot available").color(muted()));
+        }
+        if let Some((listing, age)) = listing {
+            ui.separator();
+            ui.label(RichText::new("Listing details").strong());
+            ui.label(RichText::new(format!("Rayforce front · Listing table fetched {}s ago", age.as_secs())).color(muted()));
+            let kind = match listing.kind.as_str() {
+                "perp" => "Perpetual",
+                "future" => "Dated future",
+                "spot" => "Spot",
+                other => other,
+            };
+            egui::Grid::new("listing-details").show(ui, |ui| {
+                for (label, value) in [
+                    ("Venue", listing.venue.as_str()),
+                    ("Kind", kind),
+                    ("Base asset", &listing.base),
+                    ("Quote currency", &listing.quote),
+                    ("Margin asset", &listing.margin),
+                    ("Venue status", &listing.status),
+                    ("Listing state", if listing.live { "Live" } else { "Not live" }),
+                ] {
+                    if !value.is_empty() {
+                        ui.label(RichText::new(label).color(muted()));
+                        ui.label(value);
+                        ui.end_row();
+                    }
+                }
+            });
+        }
+        ui.menu_button("Functions", |ui| {
+            if ui.button("Chart").clicked() {
+                actions.push(Action::Command(format!("{symbol} GP")));
+                ui.close();
+            }
+            if ui.button("News").clicked() {
+                actions.push(Action::Command(format!("{symbol} CN")));
+                ui.close();
+            }
+            if matches!(security.class, tr_core::AssetClass::Equity | tr_core::AssetClass::Etf | tr_core::AssetClass::Index)
+                && ui.button("Options").clicked()
+            {
+                actions.push(Action::Command(format!("{symbol} OMON")));
+                ui.close();
+            }
+        });
+    });
+    actions
+}
 
 impl TerminalApp {
     /// Draw pane `i` into `rect`. Returns its actions and whether it was clicked.
@@ -72,6 +154,9 @@ impl TerminalApp {
                     n.fetched = None;
                     n.loading = refresh;
                 }
+            }
+            PaneKind::Description { symbol, .. } => {
+                actions.extend(description(ui, symbol, self.worker.cached_listing(symbol), self.quotes.get(symbol)));
             }
             PaneKind::Options(o) => {
                 let (a, refetch) = super::options_view::options_chain(ui, o);

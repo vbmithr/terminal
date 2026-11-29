@@ -158,6 +158,7 @@ pub enum LayoutOp {
 enum GroupCmd {
     Activate(PaneId),
     Close(PaneId),
+    Describe(String),
     CloseOthers(PaneId),
     PopOut(PaneId),
     Add { target: PaneId, zone: Zone, spec: &'static str },
@@ -672,6 +673,12 @@ impl TerminalApp {
                     **b = BookPane::new(&key, b.depth, 0.0);
                 }
             }
+            PaneKind::Description { symbol, fetched } => {
+                if *symbol != key {
+                    *symbol = key.clone();
+                    *fetched = None;
+                }
+            }
             PaneKind::Options(o) => {
                 if o.symbol != key {
                     **o = super::OptionsPane::new(&key, o.strikes, o.show_greeks);
@@ -760,6 +767,12 @@ impl TerminalApp {
                 return;
             }
         }
+        self.open_chart(symbol);
+    }
+
+    /// Load a security into a chart even when a different security-driven pane has focus.
+    pub(super) fn open_chart(&mut self, symbol: &str) {
+        let key = tr_data::security(symbol).key();
         let t = self.chart_target();
         if let Some(i) = self.idx(t) {
             self.set_pane_symbol(i, &key);
@@ -921,6 +934,7 @@ impl TerminalApp {
                     .unwrap_or_else(|| "BTCUSD Curncy".into());
                 PaneKind::OrderBook(Box::new(BookPane::new(&sym, d.book_depth, 0.0)))
             }
+            "DES" => PaneKind::Description { symbol: current?, fetched: None },
             "OMON" | "OPT" | "OPTIONS" | "CHAIN" => {
                 let sym = given.unwrap_or_else(|| self.optionable_symbol());
                 PaneKind::Options(Box::new(super::OptionsPane::new(&sym, 12, true)))
@@ -1382,7 +1396,15 @@ impl TerminalApp {
             resp.on_hover_text(format!(
                 "{title}\nDrag to reorder, move or dock · middle-click to close"
             ))
-            .context_menu(|ui| tab_menu(ui, pid, link, (ti > 0, ti + 1 < g.panes.len()), cmds));
+            .context_menu(|ui| {
+                if let Some(symbol) = pane.kind.symbol()
+                    && ui.button(format!("Describe {symbol}")).clicked()
+                {
+                    cmds.push(GroupCmd::Describe(symbol.into()));
+                    ui.close();
+                }
+                tab_menu(ui, pid, link, (ti > 0, ti + 1 < g.panes.len()), cmds);
+            });
             x += w + 2.0;
         }
 
@@ -1609,6 +1631,7 @@ impl TerminalApp {
                     self.focus = id;
                 }
                 GroupCmd::Close(id) => self.close_pane(id),
+                GroupCmd::Describe(symbol) => self.apply_with_symbol(crate::command::Function::Description, Some(symbol)),
                 GroupCmd::CloseOthers(id) => {
                     if let Some(path) = self.dock.find(id)
                         && let Some(Node::Tabs { panes, .. }) = self.dock.get(&path)

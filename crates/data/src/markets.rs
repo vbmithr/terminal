@@ -42,10 +42,16 @@ impl MarketData for Markets {
     }
 
     async fn history(&self, symbol: &str, tf: Timeframe, end: Option<i64>, limit: usize) -> Result<Vec<Bar>> {
+        self.sourced_history(symbol, tf, end, limit).await.map(|(bars, _)| bars)
+    }
+
+    async fn sourced_history(
+        &self, symbol: &str, tf: Timeframe, end: Option<i64>, limit: usize,
+    ) -> Result<(Vec<Bar>, String)> {
         let sec = security(symbol);
-        match sec.class {
+        let bars = match sec.class {
             AssetClass::Perp => Err(perp_unsupported(symbol)),
-            AssetClass::Crypto => self.crypto.history(&sec, tf, end, limit).await,
+            AssetClass::Crypto => return self.crypto.sourced_history(&sec, tf, end, limit).await,
             AssetClass::Govt if tf.is_intraday() => match catalog::by_security(&sec).and_then(|l| l.yahoo) {
                 Some(y) => self.yahoo.history(y, tf, end, limit).await,
                 None => bail!("intraday yields are not available for {}; use D, W or M", sec.ticker),
@@ -58,7 +64,8 @@ impl MarketData for Markets {
                 sec.key()
             ),
             _ => self.yahoo.history(&yahoo_symbol(&sec), tf, end, limit).await,
-        }
+        }?;
+        Ok((bars, "Yahoo Finance".into()))
     }
 
     async fn quotes(&self, symbols: &[String]) -> Result<Vec<Quote>> {

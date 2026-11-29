@@ -65,9 +65,8 @@ in the four repositories. The earlier commits of `rftp` and `equotes` are on Git
 
 ## Next steps, in order
 
-1. **Show what the front already sends**: bid, ask, sizes, the session's open, high and low, and the volume (the free feed's
-   volume is IEX's own, a few per cent of the market's, and must say so). The data is in `front_quotes`; Terminal's quote
-   type does not carry it. Small to medium, mostly UI.
+1. **Quote and bar visibility is implemented in Terminal.** `DES` shows quote source, timestamp, and the available bid,
+   ask, session and feed details. `GP` shows bar source and loaded coverage. See [verifying-live-quotes.md](verifying-live-quotes.md).
 2. **Append the Coinlake archive on a timer**, and catch up from 2026-11-13. A timer on `arjuna` running `append.sh`; it needs a
    Coinlake API key there (a credential: in an environment file like Alpaca's). Small.
 3. **Phase 7: Terminal stops carrying its own data code**: drop the built-in catalog and the dropdown's Yahoo search, then

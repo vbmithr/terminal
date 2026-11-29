@@ -734,7 +734,7 @@ mod tests {
     }
 
     fn quote(symbol: &str, last: f64, prev: f64) -> Quote {
-        Quote { symbol: symbol.into(), last, prev_close: prev, ts: 1_795_000_000, spark: vec![prev, last], detail: None }
+        Quote { source: None, symbol: symbol.into(), last, prev_close: prev, ts: 1_795_000_000, spark: vec![prev, last], detail: None }
     }
 
     #[test]

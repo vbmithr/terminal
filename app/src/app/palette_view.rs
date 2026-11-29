@@ -22,6 +22,8 @@ const VISIBLE_ROWS: usize = 10;
 /// line's own hint), extra search words, and the action whose shortcut is shown.
 const COMMANDS: &[(&str, &str, &str, Option<Action>)] = &[
     ("TRADE", "", "order ticket buy sell emsx", None),
+    ("GP", "", "historical price chart", None),
+    ("DES", "", "security description market snapshot", None),
     ("OMON", "", "options chain calls puts greeks", Some(Action::NewOptions)),
     ("CONG", "Congressional trades feed", "congress disclosures", Some(Action::Congress)),
     ("POL", "Politicians", "congress members profile", Some(Action::Politicians)),

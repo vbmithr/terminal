@@ -63,7 +63,7 @@ impl MarketData for SampleProvider {
             let bars = self.history(s, Timeframe::D1, None, 2).await?;
             if let Some(last) = bars.last() {
                 let prev = if bars.len() > 1 { bars[bars.len() - 2].close } else { last.open };
-                out.push(Quote { symbol: s.clone(), last: last.close, prev_close: prev, ts: last.ts, spark: vec![], detail: None });
+                out.push(Quote { source: Some("Sample".into()), symbol: s.clone(), last: last.close, prev_close: prev, ts: last.ts, spark: vec![], detail: None });
             }
         }
         Ok(out)

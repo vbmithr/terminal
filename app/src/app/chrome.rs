@@ -260,25 +260,23 @@ impl TerminalApp {
         let (pressed, released, pointer) =
             ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_released(), i.pointer.interact_pos()));
         if let Some(key) = self.dropdown_pick.update(pressed, released, pointer) {
-            self.cmd.clear();
-            self.suggestion = None;
-            self.execute(&key);
-            self.focus_cmd = true;
+            self.complete_security(&key);
         }
         let suggestions = self.suggestions();
         // Claim navigation keys for the dropdown before the text field sees them.
         let at_end = cursor_at_end(ui.ctx(), Id::new("command-line"), &self.cmd);
-        let (sel_down, sel_up, tab_next, tab_prev, complete) = if suggestions.is_empty() {
+        let (sel_down, sel_up, tab_next, tab_prev, mut complete) = if suggestions.is_empty()
+            || !ui.ctx().memory(|m| m.has_focus(Id::new("command-line")))
+        {
             (false, false, false, false, false)
         } else {
             ui.input_mut(|i| {
+                let tab_prev = i.consume_key(Modifiers::SHIFT, Key::Tab);
                 (
                     i.consume_key(Modifiers::NONE, Key::ArrowDown),
                     i.consume_key(Modifiers::NONE, Key::ArrowUp),
                     i.consume_key(Modifiers::NONE, Key::Tab),
-                    i.consume_key(Modifiers::SHIFT, Key::Tab),
-                    // Right completes the highlighted row, only at the end of the text, where it
-                    // would move the cursor nowhere.
+                    tab_prev,
                     self.suggestion.is_some() && at_end && i.consume_key(Modifiers::NONE, Key::ArrowRight),
                 )
             })
@@ -294,9 +292,7 @@ impl TerminalApp {
             self.suggestion = cycle(self.suggestion, suggestions.len(), tab_prev);
         }
         if complete && let Some(pick) = self.suggestion.and_then(|i| suggestions.get(i)) {
-            self.cmd = format!("{} ", pick.key);
-            self.suggestion = None;
-            self.focus_cmd = true;
+            self.complete_security(&pick.key);
         }
 
         let id = Id::new("command-line");
@@ -355,6 +351,7 @@ impl TerminalApp {
             .desired_width(inner.width())
             .min_size(vec2(inner.width(), inner.height()))
             .frame(egui::Frame::NONE);
+        let highlighted = self.suggestion.and_then(|i| suggestions.get(i));
         let resp = child.add(te.lock_focus(true));
         if resp.changed() {
             self.suggestion = None;
@@ -364,16 +361,6 @@ impl TerminalApp {
             if wants_search(&q) {
                 super::queue_search(&mut self.search_pending, &mut self.search_latest, &self.worker, ui.ctx(), q);
             }
-        }
-        if self.focus_cmd {
-            resp.request_focus();
-            // Place the cursor at the end after type-to-command.
-            if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), id) {
-                let ccursor = egui::text::CCursor::new(self.cmd.chars().count());
-                state.cursor.set_char_range(Some(egui::text::CCursorRange::one(ccursor)));
-                state.store(ui.ctx(), id);
-            }
-            self.focus_cmd = false;
         }
         let focused = resp.has_focus();
         let (enter, esc, up, down, shift) = ui.input(|i| {
@@ -385,7 +372,12 @@ impl TerminalApp {
                 i.modifiers.shift,
             )
         });
-        if (resp.lost_focus() && enter) || go_clicked {
+        if enter && !shift && resp.lost_focus()
+            && let Some(pick) = highlighted
+        {
+            self.complete_security(&pick.key);
+            complete = true;
+        } else if (resp.lost_focus() && enter) || go_clicked {
             if enter {
                 ui.ctx().data_mut(|d| d.insert_temp(id.with("go-entered"), now));
                 ui.ctx().request_repaint();
@@ -423,9 +415,20 @@ impl TerminalApp {
             self.cmd_hist_pos = Some(pos);
             self.cmd = self.cmd_history[pos].clone();
         }
+        if self.focus_cmd {
+            resp.request_focus();
+            // Place the cursor at the end after type-to-command.
+            if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), id) {
+                let ccursor = egui::text::CCursor::new(self.cmd.chars().count());
+                state.cursor.set_char_range(Some(egui::text::CCursorRange::one(ccursor)));
+                state.store(ui.ctx(), id);
+            }
+            self.focus_cmd = false;
+        }
+        let focused = resp.has_focus();
         // Drawn while the field has focus, and while a press on a row is held, so the list does
         // not disappear under the pointer between the press and the release.
-        if (focused || self.dropdown_pick.held()) && !self.cmd.is_empty() {
+        if (focused || self.dropdown_pick.held()) && !self.cmd.is_empty() && !complete {
             self.dropdown(ui.ctx(), field, &suggestions);
         } else {
             self.dropdown_pick.clear_if_idle();
@@ -433,10 +436,19 @@ impl TerminalApp {
         focused
     }
 
+    fn complete_security(&mut self, key: &str) {
+        self.cmd = format!("{key} ");
+        self.suggestion = None;
+        self.cmd_hist_pos = None;
+        self.focus_cmd = true;
+    }
+
     /// Security suggestions for what is typed, unless it is a function command.
     pub(super) fn suggestions(&self) -> Vec<SearchHit> {
         let q = self.cmd.trim();
-        if q.is_empty() || is_function_command(q) {
+        if q.is_empty() || is_function_command(q)
+            || (self.cmd.ends_with(' ') && tr_core::Security::parse(q).is_some())
+        {
             return Vec::new();
         }
         let net: &[SearchHit] = if self.net_hits.0 == q { &self.net_hits.1 } else { &[] };
@@ -500,9 +512,9 @@ impl TerminalApp {
                         ui.add_space(2.0);
                         ui.label(
                             RichText::new(if MAC {
-                                "↑ ↓ ⇥ select   → complete   ↩ load"
+                                "↑ ↓ ⇥ select   → or ↩ complete"
                             } else {
-                                "Up/Down/Tab select   Right complete   Enter load"
+                                "Up/Down/Tab select   Right or Enter complete"
                             })
                             .font(ui_font(10.5))
                             .color(muted()),
@@ -939,6 +951,40 @@ fn provider_label(provider: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{provider_label, source_chip};
+
+    #[test]
+    fn enter_completes_a_highlighted_security_before_running_the_command() {
+        use egui::{Event, Key, Modifiers, Pos2, RawInput, Rect, vec2};
+
+        let mut app = super::super::tests::test_app();
+        let ctx = egui::Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(600.0, 400.0));
+        let field = Rect::from_min_size(egui::pos2(8.0, 8.0), vec2(400.0, 30.0));
+        let frame = |app: &mut super::TerminalApp, events| {
+            let input = RawInput { events, screen_rect: Some(screen), ..Default::default() };
+            let mut output = ctx.run_ui(input, |ui| {
+                app.command_field(ui, field);
+            });
+            output.textures_delta.clear();
+        };
+        let key = |key| Event::Key {
+            key, physical_key: Some(key), pressed: true, repeat: false, modifiers: Modifiers::NONE,
+        };
+
+        app.cmd = "AAPL".into();
+        app.focus_cmd = true;
+        frame(&mut app, vec![]);
+        frame(&mut app, vec![key(Key::Tab)]);
+        assert_eq!(app.cmd, "AAPL");
+        assert_eq!(app.suggestion, Some(0));
+        frame(&mut app, vec![key(Key::Enter)]);
+        assert_eq!(app.cmd, "AAPL US Equity ");
+        assert!(app.cmd_history.is_empty());
+        frame(&mut app, vec![Event::Text("DES".into())]);
+        assert_eq!(app.cmd, "AAPL US Equity DES");
+        frame(&mut app, vec![key(Key::Enter)]);
+        assert_eq!(app.cmd_history.last().map(String::as_str), Some("AAPL US Equity DES"));
+    }
 
     /// Shift+Enter ends a single-line field as Enter does, and the modifier can be read in the same
     /// frame: the command line's "open in a new tab beside" depends on exactly that.

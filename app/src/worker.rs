@@ -68,6 +68,7 @@ pub enum Request {
         symbol: String,
         tf: Timeframe,
         existing: Arc<Vec<Bar>>,
+        source: String,
         limit: usize,
     },
     Indicators {
@@ -156,6 +157,8 @@ pub enum Response {
         tf: Timeframe,
         bars: Arc<Vec<Bar>>,
         gpu: SeriesGpu,
+        /// Provenance of a full load. Pages and live updates keep that load's source.
+        source: Option<String>,
         /// Number of bars prepended (paging), 0 otherwise.
         prepended: usize,
 
@@ -264,13 +267,13 @@ impl Shared {
         tf: Timeframe,
         end: Option<i64>,
         limit: usize,
-    ) -> anyhow::Result<Vec<Bar>> {
-                if let Some(history) = &self.rayforce {
-            if history.serves_at(symbol, tf).await {
-                return history.fetch(symbol, tf, end, limit).await;
-            }
+    ) -> anyhow::Result<(Vec<Bar>, String)> {
+        if let Some(history) = &self.rayforce
+            && history.serves_at(symbol, tf).await
+        {
+            return Ok((history.fetch(symbol, tf, end, limit).await?, "Rayforce front".into()));
         }
-        self.provider.history(symbol, tf, end, limit).await
+        self.provider.sourced_history(symbol, tf, end, limit).await
     }
 
     /// Quotes: the market keys the Rayforce front serves come from it, in one call, and the rest from
@@ -462,6 +465,10 @@ impl Worker {
         self.rayforce.as_ref().map(|history| history.candidates(ticker)).unwrap_or_default()
     }
 
+    pub fn cached_listing(&self, symbol: &str) -> Option<(crate::rayforce_history::Listing, Duration)> {
+        self.rayforce.as_ref()?.cached_listing(symbol)
+    }
+
     /// Whether the Rayforce front served this key when last asked (never a request).
     pub fn has_chart_history(&self, symbol: &str) -> bool {
         self.rayforce.as_ref().is_some_and(|history| history.knows(symbol))
@@ -584,7 +591,7 @@ async fn handle(s: &Arc<Shared>, req: Request) {
                 return; // a newer load for this pane is already running
             }
             match s.chart_history(&symbol, tf, None, limit).await {
-                Ok(bars) if !bars.is_empty() => loaded(s, pane, generation, symbol, tf, limit, bars).await,
+                Ok((bars, source)) if !bars.is_empty() => loaded(s, pane, generation, symbol, tf, limit, bars, source).await,
                 Ok(_) => s.send(Response::HistoryError { pane, generation, error: format!("no data for {symbol}") }),
                 Err(e) => {
                     s.send(Response::HistoryError { pane, generation, error: format!("{e:#}") });
@@ -593,13 +600,13 @@ async fn handle(s: &Arc<Shared>, req: Request) {
         }
         Request::CheckSymbol { symbol } => {
             let error = match s.chart_history(&symbol, Timeframe::D1, None, 2).await {
-                Ok(bars) if !bars.is_empty() => None,
+                Ok((bars, _)) if !bars.is_empty() => None,
                 Ok(_) => Some("no data".to_string()),
                 Err(e) => Some(format!("{e:#}")),
             };
             s.send(Response::SymbolChecked { symbol, error });
         }
-        Request::MoreHistory { pane, generation, symbol, tf, existing, limit } => {
+        Request::MoreHistory { pane, generation, symbol, tf, existing, source: loaded_source, limit } => {
             // Page from the worker's copy (it may hold newer live bars than the UI's).
             let base = current_series(s, pane, generation).filter(|b| !b.is_empty()).unwrap_or(existing);
             let Some(first) = base.first().copied() else { return };
@@ -610,7 +617,9 @@ async fn handle(s: &Arc<Shared>, req: Request) {
                 return;
             }
             match s.chart_history(&symbol, tf, Some(first.ts), limit).await {
-                Ok(older) => {
+                Ok((older, page_source)) => {
+                    // A page must not combine bars from a different provider with the loaded series.
+                    let older = if page_source == loaded_source { older } else { Vec::new() };
                     let older: Vec<Bar> = older.into_iter().filter(|b| b.ts < first.ts).collect();
                     let prepended = older.len();
                     let bars = {
@@ -633,6 +642,7 @@ async fn handle(s: &Arc<Shared>, req: Request) {
                         tf,
                         bars,
                         gpu,
+                        source: None,
                         prepended,
 
                         exhausted: prepended == 0,
@@ -653,7 +663,7 @@ async fn handle(s: &Arc<Shared>, req: Request) {
         Request::Compare { pane, generation, symbol, tf, base } => {
             let limit = base.len().max(100);
             match s.chart_history(&symbol, tf, None, limit).await {
-                Ok(other) => {
+                Ok((other, _)) => {
                     let line = rt::blocking(move || line_ref(&align_compare(&base, &other))).await;
                     if let Some(line) = line {
                         s.send(Response::Compare { pane, generation, symbol, line });
@@ -832,6 +842,7 @@ async fn loaded(
     tf: Timeframe,
     limit: usize,
     bars: Vec<Bar>,
+    source: String,
 ) {
     let exhausted = bars.len() < limit / 2;
     let bars = Arc::new(bars);
@@ -846,6 +857,7 @@ async fn loaded(
         tf,
         bars,
         gpu,
+        source: Some(source),
         prepended: 0,
 
         exhausted,
@@ -899,6 +911,7 @@ fn start_live(s: Arc<Shared>, pane: PaneId, generation: u64, symbol: String, tf:
                         tf,
                         bars,
                         gpu,
+                        source: None,
                         prepended: 0,
 
                         exhausted: false,
@@ -1172,7 +1185,10 @@ mod tests {
         while closes.len() < n {
             assert!(t0.elapsed() < Duration::from_secs(15), "no reload: {closes:?}");
             match rx.try_recv() {
-                Ok(Response::History { generation: 1, bars, .. }) => closes.push(bars.last().unwrap().close),
+                Ok(Response::History { generation: 1, bars, source, full: true, .. }) => {
+                    assert_eq!(source.as_deref(), Some("test"));
+                    closes.push(bars.last().unwrap().close);
+                }
                 Ok(_) => {}
                 Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
             }
@@ -1199,6 +1215,7 @@ mod tests {
             symbol: "BTCUSD Curncy".into(),
             tf: Timeframe::D1,
             existing: Arc::new(Vec::new()),
+            source: tr_data::MarketData::name(&*provider).into(),
             limit: 10,
         };
         // One page starts before the switch, and its bars arrive after it.

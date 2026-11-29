@@ -108,15 +108,22 @@ with stale data: see `equotes/doc/verifying.md`, section 4.
 ## 6. In the app
 
 The app uses the same code and the same routing as the CLI (`Worker::quotes`), so what step 2 prints is what it asks.
-It does not show the source of a quote; the CLI does. What the app does show:
+The app exposes source and timestamps on `DES` and `GP`:
 
+- **Description** (`AAPL DES`): the market snapshot shows the quote's source and UTC timestamp, plus feed, delay,
+  and observation time where supplied. For direct crypto ticker snapshots the timestamp is when Terminal received
+  the snapshot. A missing timestamp is shown as unavailable.
+- **Listing details** in `DES` use the same resolved listing as `GP`. For `BTCUSDT BFU Perp DES`, check the
+  venue, contract kind, base, quote, margin, venue status and listing state, even when a market snapshot is
+  unavailable. The listing table fetch time is independent of the quote timestamp.
 - **A watchlist** (F5, or `W` in the command line; `W ADD AAPL SPY` adds symbols): the last, the change and the
   sparkline come from the same quotes.
 - **The status bar** shows `front quotes: ...` with the front's message when a quote could not be had from it, as in
   step 4, while the stocks keep their provider quotes.
-- **A chart** (type `AAPL US EQUITY` or `SPX INDEX` and press Enter): daily and wider timeframes are the stored bars of the front, and
-  intraday ones are the front's too (`equotes`: Alpaca's bars for stocks, Yahoo's for indices, futures and FX), where the front
-  declares them. A Treasury yield has no intraday bars: that chart is the provider's. The CLI says which:
+- **Price chart** (`AAPL GP`): the footer identifies the source that answered and shows the latest loaded bar
+  when space permits. Hover over the source or, in a narrow pane, the bar count for the interval and first and
+  latest loaded bar times in UTC. These timestamps describe the loaded bars. The CLI can also show how the
+  front routes a request:
 
 ```sh
 terminal cli history "AAPL US Equity" 1d --limit 2     # source: rayforce front (stored, finalized)

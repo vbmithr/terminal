@@ -373,7 +373,7 @@ pub fn parse_spark(json: &str) -> Result<Vec<Quote>> {
         let prev =
             if closes.len() >= 2 { closes[closes.len() - 2] } else { d["chartPreviousClose"].as_f64().unwrap_or(last) };
         let ts = d["timestamp"].as_array().and_then(|a| a.last()).and_then(|t| t.as_i64()).unwrap_or_default();
-        out.push(Quote { symbol: sym.clone(), last, prev_close: prev, ts, spark: closes, detail: None });
+        out.push(Quote { source: Some("Yahoo Finance".into()), symbol: sym.clone(), last, prev_close: prev, ts, spark: closes, detail: None });
     }
     Ok(out)
 }
@@ -493,6 +493,7 @@ mod tests {
         let q = parse_spark(include_str!("../tests/fixtures/yahoo_spark.json")).unwrap();
         assert_eq!(q.len(), 4);
         let spx = q.iter().find(|x| x.symbol == "^GSPC").unwrap();
+        assert_eq!(spx.source.as_deref(), Some("Yahoo Finance"));
         assert_eq!(spx.last, 7811.54);
         assert_eq!(spx.prev_close, 7765.36);
         assert_eq!(spx.spark.len(), 5);

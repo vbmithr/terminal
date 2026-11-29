@@ -115,6 +115,7 @@ impl Range {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Function {
+    Chart,
     Timeframe(Timeframe),
     ChartType(ChartType),
     /// Add or remove an indicator (any code from the catalog: `RSI`, `BB 20 2.5`, `ICHIMOKU`).
@@ -159,6 +160,7 @@ pub enum Function {
     OrderBook(Option<usize>),
     /// Option chain monitor (Bloomberg OMON).
     Options,
+    Description,
     /// `SIDEBAR LEFT|RIGHT|TOGGLE|SHOW|HIDE|SWAP`.
     Sidebar(String),
     Settings,
@@ -238,6 +240,8 @@ fn parse_function(head: &str, rest: &[&str]) -> Option<Function> {
         }),
         "N" | "CN" | "NEWS" | "TOP" => Function::News,
         "OB" | "BOOK" | "DEPTH" | "DOM" => Function::OrderBook(num(rest.first())),
+        "GP" if rest.is_empty() => Function::Chart,
+        "DES" if rest.is_empty() => Function::Description,
         "OMON" | "OMST" | "OPT" | "OPTIONS" | "CHAIN" => Function::Options,
         "SIDEBAR" | "SB" => Function::Sidebar(words().join(" ")),
         "PREFS" | "SETTINGS" | "PDF" | "CONFIG" => Function::Settings,
@@ -381,6 +385,8 @@ fn describe(f: &Function) -> String {
         Function::Link(None) => "Unlink focused pane".into(),
         Function::News => "News headlines".into(),
         Function::OrderBook(_) => "Order book (depth)".into(),
+        Function::Chart => "Historical price chart".into(),
+        Function::Description => "Security description and market snapshot".into(),
         Function::Options => "Option chain: calls and puts by strike, IV and greeks".into(),
         Function::Sidebar(s) if s.is_empty() => "Toggle the sidebar".into(),
         Function::Sidebar(s) => format!("Sidebar {}", s.to_lowercase()),
@@ -544,6 +550,8 @@ mod tests {
         );
         assert_eq!(parse("PREFS"), Some(Command::Function(Function::Settings)));
         assert_eq!(parse("update"), Some(Command::Function(Function::Update)));
+        assert_eq!(parse("DES"), Some(Command::Function(Function::Description)));
+        assert_eq!(parse("AAPL US Equity DES"), Some(Command::SymbolFunction("AAPL US Equity".into(), Function::Description)));
         assert_eq!(parse("AAPL OMON"), Some(Command::SymbolFunction("AAPL US Equity".into(), Function::Options)));
         assert_eq!(parse("SPX INDEX OMON"), Some(Command::SymbolFunction("SPX Index".into(), Function::Options)));
         assert_eq!(parse("OMON"), Some(Command::Function(Function::Options)));
