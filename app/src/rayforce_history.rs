@@ -79,6 +79,10 @@ pub struct Listing {
     pub name: String,
     pub group: String,
     pub key: String,
+    /// Venue lifecycle timestamps in Unix seconds, when the front reports them.
+    pub listed_at: Option<i64>,
+    pub expires_at: Option<i64>,
+    pub delisted_at: Option<i64>,
     pub first_bar: Option<i64>,
     pub last_bar: Option<i64>,
     /// What the front says it serves of the listing: bars below a day (`intraday`) and a live quote (`quotes`).
@@ -634,7 +638,10 @@ fn decode_listings(table: &Value) -> anyhow::Result<Vec<Listing>> {
         Value::Bools(cells) if cells.len() == rows => cells.clone(),
         other => anyhow::bail!("Rayforce live column is a {} of the wrong shape, not booleans", other.kind()),
     };
-    // Coverage is optional: a front that does not report it still lists.
+    // Older fronts may omit lifecycle dates and coverage.
+    let listed = optional_seconds(table, "listing", rows)?;
+    let expiry = optional_seconds(table, "expiry", rows)?;
+    let delisted = optional_seconds(table, "delisting", rows)?;
     let first = optional_seconds(table, "first_bar", rows)?;
     let last = optional_seconds(table, "last_bar", rows)?;
     // What the front declares it serves: optional, a front that does not say leaves the client's old assumptions.
@@ -660,6 +667,9 @@ fn decode_listings(table: &Value) -> anyhow::Result<Vec<Listing>> {
             name: names[i].clone(),
             group: groups[i].clone(),
             key: keys[i].clone(),
+            listed_at: listed[i],
+            expires_at: expiry[i],
+            delisted_at: delisted[i],
             first_bar: first[i],
             last_bar: last[i],
             intraday: intraday[i],
@@ -1552,6 +1562,9 @@ mod tests {
             name: name.into(),
             group: "g".into(),
             key: key.into(),
+            listed_at: None,
+            expires_at: None,
+            delisted_at: None,
             first_bar: Some(631_238_400),
             last_bar: Some(1_795_000_000),
             intraday: None,
@@ -1684,6 +1697,9 @@ mod tests {
             name: String::new(),
             group: String::new(),
             key: String::new(),
+            listed_at: None,
+            expires_at: None,
+            delisted_at: None,
             first_bar: None,
             last_bar: None,
             intraday: None,
@@ -1701,8 +1717,11 @@ mod tests {
     fn listing_rows_carry_their_fields_and_coverage_when_the_front_reports_it() {
         let mut columns = qualified(&[
             q("BFU/BTCUSDT", "BFU", "BTCUSDT", "perp", "BTC", "USDT", "USDT", "active", true),
-            q("BFU/NEWUSDT", "BFU", "NEWUSDT", "unknown", "", "", "", "unknown", false),
+            q("BFU/BTCUSDT_202609", "BFU", "BTCUSDT_202609", "future", "BTC", "USDT", "USDT", "active", false),
         ]);
+        columns.push(("listing", Value::Timestamps(vec![0, 0])));
+        columns.push(("expiry", Value::Timestamps(vec![i64::MIN, 843_048_000_000_000_000])));
+        columns.push(("delisting", Value::Timestamps(vec![i64::MIN, 843_048_060_000_000_000])));
         columns.push(("first_bar", Value::Timestamps(vec![0, i64::MIN])));
         columns.push(("last_bar", Value::Timestamps(vec![843_048_000_000_000_000, 843_048_060_000_000_000])));
         let rows = decode_listings(&Value::table(columns).expect("table")).expect("rows");
@@ -1722,24 +1741,30 @@ mod tests {
                     name: String::new(),
                     group: String::new(),
                     key: String::new(),
+                    listed_at: Some(946_684_800),
+                    expires_at: None,
+                    delisted_at: None,
                     first_bar: Some(946_684_800),
                     last_bar: Some(1_789_732_800),
                     intraday: None,
                     quotes: None,
                 },
                 Listing {
-                    id: "BFU/NEWUSDT".into(),
+                    id: "BFU/BTCUSDT_202609".into(),
                     venue: "BFU".into(),
-                    symbol: "NEWUSDT".into(),
-                    kind: "unknown".into(),
-                    base: String::new(),
-                    quote: String::new(),
-                    margin: String::new(),
-                    status: "unknown".into(),
+                    symbol: "BTCUSDT_202609".into(),
+                    kind: "future".into(),
+                    base: "BTC".into(),
+                    quote: "USDT".into(),
+                    margin: "USDT".into(),
+                    status: "active".into(),
                     live: false,
                     name: String::new(),
                     group: String::new(),
                     key: String::new(),
+                    listed_at: Some(946_684_800),
+                    expires_at: Some(1_789_732_800),
+                    delisted_at: Some(1_789_732_860),
                     first_bar: None,
                     last_bar: Some(1_789_732_860),
                     intraday: None,
@@ -1754,6 +1779,7 @@ mod tests {
         let rows = decode_listings(&listing_table()).expect("rows");
         assert_eq!(rows.len(), 3);
         assert_eq!((rows[0].first_bar, rows[0].last_bar), (None, None));
+        assert_eq!((rows[0].listed_at, rows[0].expires_at, rows[0].delisted_at), (None, None, None));
         assert_eq!(rows[2].kind, "unknown");
     }
 

@@ -70,6 +70,19 @@ fn description(
                         ui.end_row();
                     }
                 }
+                for (label, ts) in [
+                    ("Listed", listing.listed_at),
+                    ("Expiry", listing.expires_at),
+                    ("Delisted", listing.delisted_at),
+                    ("First stored bar", listing.first_bar),
+                    ("Latest stored bar", listing.last_bar),
+                ] {
+                    if let Some(time) = ts.and_then(|seconds| chrono::DateTime::from_timestamp(seconds, 0)) {
+                        ui.label(RichText::new(label).color(muted()));
+                        ui.label(time.format("%Y-%m-%d %H:%M:%S UTC").to_string());
+                        ui.end_row();
+                    }
+                }
             });
         }
         ui.menu_button("Functions", |ui| {

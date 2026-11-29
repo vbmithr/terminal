@@ -115,7 +115,9 @@ The app exposes source and timestamps on `DES` and `GP`:
   the snapshot. A missing timestamp is shown as unavailable.
 - **Listing details** in `DES` use the same resolved listing as `GP`. For `BTCUSDT BFU Perp DES`, check the
   venue, contract kind, base, quote, margin, venue status and listing state, even when a market snapshot is
-  unavailable. The listing table fetch time is independent of the quote timestamp.
+  unavailable. Dated contracts also show expiry when supplied. Listing and delisting times, and the first
+  and latest stored bars, appear wherever the front reports them. The listing table fetch time is
+  independent of the quote timestamp.
 - **A watchlist** (F5, or `W` in the command line; `W ADD AAPL SPY` adds symbols): the last, the change and the
   sparkline come from the same quotes.
 - **The status bar** shows `front quotes: ...` with the front's message when a quote could not be had from it, as in
