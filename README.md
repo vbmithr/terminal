@@ -127,8 +127,9 @@ gets the native title bar with traffic lights, window vibrancy behind the sideba
     or the toolbar), and pop any pane out into its own native window (close it to dock back).
     Add panels from each pane's **+** menu, `NEW <PANEL>` / `SPLIT [DOWN] <PANEL>` or ⌘1…⌘0.
   - **Link groups**: give panes a colour (`LINK BLUE`, or the tab menu) and one security change
-    drives every linked chart, order book, news, options and per-ticker Congress pane; clicking a
-    row in a linked watchlist or world-markets pane loads it into the group.
+    drives every linked chart, description, order book, news, options and per-ticker Congress pane.
+    Opening a named security in a linked tab, such as with `AAPL DES`, also updates the group.
+    Clicking a row in a linked watchlist or world-markets pane loads it into the group.
   - **Saved layouts**: save, name, rename, duplicate, delete and switch (`LAYOUT <name>`, the
     sidebar list, ⌥1…⌥9); the active layout autosaves and is restored on launch. Each layout is a
     TOML file in `~/Library/Application Support/terminal/layouts` (`$XDG_CONFIG_HOME/terminal/layouts` on Linux)

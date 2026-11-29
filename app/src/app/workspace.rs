@@ -599,6 +599,9 @@ impl TerminalApp {
         if self.focus == id {
             self.focus = new;
         }
+        if let (Some(link), Some(symbol)) = (self.panes[i].link, self.panes[i].kind.symbol().map(str::to_owned)) {
+            self.broadcast(link, &symbol, Some(new));
+        }
         new
     }
 
@@ -1042,6 +1045,23 @@ impl TerminalApp {
         self.dock = doc.dock;
         self.focus = doc.focus.and_then(|f| map.get(&f).copied()).unwrap_or(0);
         self.ensure_focus();
+        // Older layouts may have link groups saved with different symbols.
+        for link in Link::ALL {
+            let members = self.panes.iter().filter(|pane| pane.link == Some(link));
+            let leader = members.clone().find(|pane| pane.id == self.focus && pane.kind.symbol().is_some());
+            let symbol = leader
+                .and_then(|pane| pane.kind.symbol())
+                .or_else(|| members.clone().find_map(|pane| pane.kind.symbol()))
+                .map(str::to_owned);
+            if let Some(symbol) = symbol {
+                for i in 0..self.panes.len() {
+                    let pane = &self.panes[i];
+                    if pane.link == Some(link) && pane.kind.symbol().is_some_and(|key| key != symbol) {
+                        self.set_pane_symbol_as(i, &symbol, false);
+                    }
+                }
+            }
+        }
         self.layout_name = doc.name;
         self.preset = None;
         self.drag = None;

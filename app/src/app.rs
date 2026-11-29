@@ -1821,6 +1821,37 @@ mod tests {
     }
 
     #[test]
+    fn reopening_a_linked_description_updates_its_chart() {
+        let mut app = test_app();
+        let chart = app.focus;
+        app.execute("AAPL DES");
+        app.set_link(chart, Some(crate::layouts::Link::Blue));
+        app.execute("LINK BLUE");
+        app.execute("MSFT DES");
+        assert_eq!(app.focused_symbol().as_deref(), Some("MSFT US Equity"));
+        assert_eq!(symbol_of(&app, chart).as_deref(), Some("MSFT US Equity"));
+    }
+
+    #[test]
+    fn restoring_a_mismatched_link_group_uses_its_focused_security() {
+        let mut app = test_app();
+        let chart = app.focus;
+        app.execute("AAPL DES");
+        app.set_link(chart, Some(crate::layouts::Link::Blue));
+        app.execute("LINK BLUE");
+        let mut doc = app.current_doc();
+        doc.panes.iter_mut().find(|pane| pane.id == app.focus).unwrap().settings =
+            PaneSettings::Description("MSFT US Equity".into());
+
+        app.apply_doc(doc);
+        let symbols: Vec<_> = app.panes.iter()
+            .filter(|pane| pane.link == Some(crate::layouts::Link::Blue))
+            .filter_map(|pane| pane.kind.symbol())
+            .collect();
+        assert_eq!(symbols, ["MSFT US Equity", "MSFT US Equity"]);
+    }
+
+    #[test]
     fn gp_charts_the_active_or_explicit_security_from_a_non_chart_pane() {
         let mut app = test_app();
         app.execute("MSFT DES");
