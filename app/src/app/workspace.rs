@@ -160,6 +160,7 @@ enum GroupCmd {
     Close(PaneId),
     Describe(PaneId, String),
     ChangeSecurity(PaneId),
+    ReloadDesScript(PaneId),
     CloseOthers(PaneId),
     PopOut(PaneId),
     Add { target: PaneId, zone: Zone, spec: &'static str },
@@ -351,7 +352,7 @@ fn tab_h() -> f32 {
     dp(26.0)
 }
 
-fn expand_home(p: &str) -> PathBuf {
+pub(super) fn expand_home(p: &str) -> PathBuf {
     match p.strip_prefix("~/") {
         Some(rest) => std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join(rest),
         None => PathBuf::from(p),
@@ -677,9 +678,21 @@ impl TerminalApp {
                     **b = BookPane::new(&key, b.depth, 0.0);
                 }
             }
-            PaneKind::Description { symbol, .. } => {
+            PaneKind::Script(script) => {
+                if script.symbol != key {
+                    script.symbol = key.clone();
+                    script.requested = None;
+                    script.output = None;
+                }
+            }
+            PaneKind::Description { symbol, fetched, preview_requested, preview, des_requested, des, .. } => {
                 if *symbol != key {
-                    self.panes[i].kind = PaneKind::description(key.clone());
+                    *symbol = key.clone();
+                    *fetched = None;
+                    *preview_requested = None;
+                    *preview = None;
+                    *des_requested = None;
+                    *des = None;
                 }
             }
             PaneKind::Options(o) => {
@@ -810,6 +823,8 @@ impl TerminalApp {
             pane.kind.symbol() == kind.symbol()
                 && match (&pane.kind, &kind) {
                     (PaneKind::OrderBook(existing), PaneKind::OrderBook(requested)) => existing.depth == requested.depth,
+                    (PaneKind::Script(existing), PaneKind::Script(requested)) =>
+                        existing.name == requested.name && existing.source == requested.source,
                     (existing, requested) => std::mem::discriminant(existing) == std::mem::discriminant(requested),
                 }
         };
@@ -1469,6 +1484,10 @@ impl TerminalApp {
                     cmds.push(GroupCmd::ChangeSecurity(pid));
                     ui.close();
                 }
+                if matches!(pane.kind, PaneKind::Description { .. }) && ui.button("Reload Script").clicked() {
+                    cmds.push(GroupCmd::ReloadDesScript(pid));
+                    ui.close();
+                }
                 if let Some(symbol) = pane.kind.symbol()
                     && ui.button(format!("Describe {symbol}")).clicked()
                 {
@@ -1704,6 +1723,16 @@ impl TerminalApp {
                 }
                 GroupCmd::Close(id) => self.close_pane(id),
                 GroupCmd::ChangeSecurity(id) => self.open_security_picker(id),
+                GroupCmd::ReloadDesScript(id) => {
+                    if let Some(i) = self.idx(id)
+                        && let PaneKind::Description { des_requested, des_source, .. } = &mut self.panes[i].kind
+                    {
+                        *des_requested = None;
+                        *des_source = None;
+                        self.reveal(id);
+                        self.focus = id;
+                    }
+                }
                 GroupCmd::Describe(id, symbol) => {
                     self.reveal(id);
                     self.focus = id;
@@ -1875,6 +1904,41 @@ mod tests {
         assert_eq!(app.focus, chart);
         assert_eq!(app.palette.security_target, Some(chart));
         assert_ne!(app.palette.security_target, Some(description));
+    }
+
+    #[test]
+    fn reload_des_script_invalidates_only_the_target_tabs_source() {
+        let mut app = super::super::tests::test_app();
+        app.run("NVDA DES", super::super::OpenIn::Match);
+        let selected = app.focus;
+        app.run("MSFT DES", super::super::OpenIn::Match);
+        let other = app.focus;
+        for id in [selected, other] {
+            let i = app.idx(id).unwrap();
+            let PaneKind::Description { des_requested, des_source, .. } = &mut app.panes[i].kind else {
+                panic!("expected DES tab");
+            };
+            *des_requested = Some(std::time::Instant::now());
+            *des_source = Some(std::sync::Arc::new(crate::script::DesSource::Bundled));
+        }
+
+        let other_index = app.idx(other).unwrap();
+        app.set_pane_symbol(other_index, "AAPL");
+        assert!(matches!(
+            app.panes[other_index].kind,
+            PaneKind::Description { des_requested: None, des_source: Some(_), .. }
+        ));
+
+        app.apply_group_cmds(vec![GroupCmd::ReloadDesScript(selected)]);
+
+        assert!(matches!(
+            app.panes[app.idx(selected).unwrap()].kind,
+            PaneKind::Description { des_requested: None, des_source: None, .. }
+        ));
+        assert!(matches!(
+            app.panes[app.idx(other).unwrap()].kind,
+            PaneKind::Description { des_source: Some(_), .. }
+        ));
     }
 
     use super::*;

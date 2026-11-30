@@ -265,6 +265,7 @@ impl TerminalApp {
                     (&["GC"], "US Treasury yield curve"),
                     (&["GP", "AAPL GP"], "Price chart for the active or named security"),
                     (&["DES", "AAPL DES"], "Security description and market snapshot"),
+                    (&["NVDA SCRIPT ~/metrics.rhai"], "Open a Rhai metrics pane for the security"),
                     (&["N", "AAPL CN"], "News headlines (for a security)"),
                     (&["OB", "BTCUSD CRNCY OB 50"], "Order book depth"),
                     (&["OMON", "AAPL OMON", "SPX INDEX OMON"], "Option chain: calls/puts by strike, IV, greeks"),

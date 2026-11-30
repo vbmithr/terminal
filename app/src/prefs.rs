@@ -180,6 +180,7 @@ pub struct PanelDefaults {
     pub show_volume: bool,
     pub congress_markers: bool,
     pub book_depth: usize,
+    pub des_script: Option<String>,
 }
 
 impl Default for PanelDefaults {
@@ -190,6 +191,7 @@ impl Default for PanelDefaults {
             show_volume: true,
             congress_markers: true,
             book_depth: 20,
+            des_script: None,
         }
     }
 }

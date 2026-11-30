@@ -161,6 +161,7 @@ pub enum Function {
     /// Option chain monitor (Bloomberg OMON).
     Options,
     Description,
+    Script(String),
     /// `SIDEBAR LEFT|RIGHT|TOGGLE|SHOW|HIDE|SWAP`.
     Sidebar(String),
     Settings,
@@ -247,6 +248,7 @@ fn parse_function(head: &str, rest: &[&str]) -> Option<Function> {
         "N" | "CN" | "NEWS" | "TOP" => Function::News,
         "OB" | "BOOK" | "DEPTH" | "DOM" => Function::OrderBook(num(rest.first())),
         "GP" if rest.is_empty() => Function::Chart,
+        "SCRIPT" if !rest.is_empty() => Function::Script(joined()),
         "DES" if rest.is_empty() => Function::Description,
         "OMON" | "OMST" | "OPT" | "OPTIONS" | "CHAIN" => Function::Options,
         "SIDEBAR" | "SB" => Function::Sidebar(words().join(" ")),
@@ -392,6 +394,7 @@ fn describe(f: &Function) -> String {
         Function::News => "News headlines".into(),
         Function::OrderBook(_) => "Order book (depth)".into(),
         Function::Chart => "Historical price chart".into(),
+        Function::Script(path) => format!("Open scripted pane {path}"),
         Function::Description => "Security description and market snapshot".into(),
         Function::Options => "Option chain: calls and puts by strike, IV and greeks".into(),
         Function::Sidebar(s) if s.is_empty() => "Toggle the sidebar".into(),
@@ -556,6 +559,12 @@ mod tests {
         );
         assert_eq!(parse("PREFS"), Some(Command::Function(Function::Settings)));
         assert_eq!(parse("update"), Some(Command::Function(Function::Update)));
+        assert_eq!(
+            parse("NVDA SCRIPT examples/financial-trends.rhai"),
+            Some(Command::SymbolFunction(
+                "NVDA US Equity".into(), Function::Script("examples/financial-trends.rhai".into())
+            )),
+        );
         assert_eq!(parse("DES"), Some(Command::Function(Function::Description)));
         assert_eq!(parse("AAPL US Equity DES"), Some(Command::SymbolFunction("AAPL US Equity".into(), Function::Description)));
         assert_eq!(parse("AAPL OMON"), Some(Command::SymbolFunction("AAPL US Equity".into(), Function::Options)));

@@ -15,7 +15,8 @@ mod theming;
 mod workspace;
 
 use std::collections::{HashMap, HashSet};
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use crate::input::{self, ActionRoute, ChartKey, Focus, Keyboard, Plain, Press};
 use egui::{Color32, Event, Key, Rect, Ui, UiBuilder, pos2, vec2};
@@ -24,7 +25,6 @@ use tr_chart::drawings::Tool;
 use tr_congress::Trade;
 use tr_congress::db::{Alert, PoliticianSummary};
 use tr_data::{NewsItem, OrderBook, Quote, SearchHit, YieldCurves};
-use std::time::Instant;
 
 use crate::anim;
 use crate::chart_view::ChartState;
@@ -94,9 +94,11 @@ pub enum PaneKind {
         fetched: Option<Instant>,
         preview_requested: Option<Instant>,
         preview: Option<Result<crate::worker::PricePreview, String>>,
-        issuer_requested: Option<Instant>,
-        issuer: Option<Box<Result<Option<crate::rayforce_history::IssuerProfile>, String>>>,
+        des_requested: Option<Instant>,
+        des_source: Option<Arc<crate::script::DesSource>>,
+        des: Option<Box<Result<crate::script::DesPresentation, String>>>,
     },
+    Script(Box<crate::script::ScriptPane>),
     Settings,
 }
 
@@ -201,7 +203,13 @@ impl PaneKind {
     /// Short tab title.
     fn description(symbol: String) -> Self {
         Self::Description {
-            symbol, fetched: None, preview_requested: None, preview: None, issuer_requested: None, issuer: None,
+            symbol,
+            fetched: None,
+            preview_requested: None,
+            preview: None,
+            des_requested: None,
+            des_source: None,
+            des: None,
         }
     }
 
@@ -232,6 +240,7 @@ impl PaneKind {
             },
             PaneKind::OrderBook(b) => format!("{} Depth", short(&b.symbol)),
             PaneKind::Description { symbol, .. } => symbol.clone(),
+            PaneKind::Script(pane) => format!("{} · {}", pane.name, short(&pane.symbol)),
             PaneKind::Options(o) => format!("{} Options", short(&o.symbol)),
             PaneKind::Settings => "Settings".into(),
         }
@@ -253,6 +262,7 @@ impl PaneKind {
             PaneKind::OrderBook(_) => "OB",
             PaneKind::Options(_) => "OMON",
             PaneKind::Description { .. } => "DES",
+            PaneKind::Script(_) => "SCRIPT",
             PaneKind::Settings => "PDF",
         }
     }
@@ -265,6 +275,7 @@ impl PaneKind {
             PaneKind::News(n) => n.symbol.as_deref(),
             PaneKind::OrderBook(b) => Some(&b.symbol),
             PaneKind::Description { symbol, .. } => Some(symbol),
+            PaneKind::Script(pane) => Some(&pane.symbol),
             PaneKind::Options(o) => Some(&o.symbol),
             _ => None,
         }
@@ -279,6 +290,7 @@ impl PaneKind {
                 | PaneKind::OrderBook(_)
                 | PaneKind::Options(_)
                 | PaneKind::Description { .. }
+                | PaneKind::Script(_)
         )
     }
 
@@ -314,6 +326,9 @@ impl PaneKind {
             }
             PaneKind::Settings => PaneSettings::Settings,
             PaneKind::Description { symbol, .. } => PaneSettings::Description(symbol.clone()),
+            PaneKind::Script(pane) => PaneSettings::Script {
+                symbol: pane.symbol.clone(), name: pane.name.clone(), source: pane.source.clone(),
+            },
             PaneKind::Options(o) => {
                 PaneSettings::Options { symbol: o.symbol.clone(), strikes: o.strikes, greeks: o.show_greeks }
             }
@@ -361,6 +376,8 @@ impl PaneKind {
             }
             PaneSettings::Settings => PaneKind::Settings,
             PaneSettings::Description(symbol) => PaneKind::description(symbol),
+            PaneSettings::Script { symbol, name, source } =>
+                PaneKind::Script(Box::new(crate::script::ScriptPane::new(symbol, name, source))),
             PaneSettings::Options { symbol, strikes, greeks } => {
                 PaneKind::Options(Box::new(OptionsPane::new(&symbol, strikes, greeks)))
             }
@@ -603,8 +620,12 @@ impl TerminalApp {
     pub fn new(ctx: &egui::Context, worker: Worker, provider: String) -> Self {
         let system_accent =
             tr_macos::accent_color().map_or(theme::DEFAULT_ACCENT, |[r, g, b]| Color32::from_rgb(r, g, b));
+        let config = config_dir();
+        if let Err(error) = crate::script::seed_des_script(&config) {
+            tracing::warn!("creating default DES script: {error:#}");
+        }
         let mut prefs = Prefs::load(&prefs_path());
-        let theme_store = crate::themes::ThemeStore::new(config_dir().join("themes"));
+        let theme_store = crate::themes::ThemeStore::new(config.join("themes"));
         let mut themes = theme_store.load_all();
         // Appearance overrides from older versions become a custom theme file.
         if let Some(mut t) = prefs.migrated_theme.take() {
@@ -850,7 +871,7 @@ impl TerminalApp {
                 self.open_security_view(&s, f, open_in == OpenIn::NewTab);
             }
             Command::SymbolFunction(s, Function::Perp) => self.open_perp(Some(s)),
-            Command::SymbolFunction(s, f @ (Function::NewPanel(_) | Function::Split { .. })) => {
+            Command::SymbolFunction(s, f @ (Function::NewPanel(_) | Function::Split { .. } | Function::Script(_))) => {
                 self.apply_with_symbol(f, Some(s));
             }
             Command::SymbolFunction(s, f) => {
@@ -975,6 +996,13 @@ impl TerminalApp {
                 let symbol = symbol.or_else(|| self.focused_symbol()).unwrap_or_else(|| "AAPL US Equity".into());
                 self.open_security_view(&symbol, Function::Chart, false);
             }
+            Function::Script(path) => {
+                if let Some(symbol) = symbol.or_else(|| self.focused_symbol()) {
+                    self.worker.send(Request::OpenScript { symbol, path: workspace::expand_home(&path) });
+                } else {
+                    self.status = "Choose a security before opening a scripted pane".into();
+                }
+            }
             Function::Description => {
                 if let Some(symbol) = symbol.or_else(|| self.focused_symbol()) {
                     self.open_security_view(&symbol, Function::Description, false);
@@ -1072,6 +1100,21 @@ impl TerminalApp {
                         c.on_markers(&symbol, trades);
                     }
                 }
+                Response::OpenScript { symbol, source } => match source {
+                    Ok((name, source)) => {
+                        let pane = crate::script::ScriptPane::new(symbol, name, source);
+                        self.open_view_tab(PaneKind::Script(Box::new(pane)), false);
+                    }
+                    Err(error) => self.status = format!("Script: {error}"),
+                },
+                Response::RunScript { pane, symbol, result } => {
+                    if let Some(p) = self.panes.iter_mut().find(|p| p.id == pane)
+                        && let PaneKind::Script(script) = &mut p.kind
+                        && script.symbol == symbol
+                    {
+                        script.output = Some(result);
+                    }
+                }
                 Response::PricePreview { pane, symbol, result } => {
                     if let Some(p) = self.panes.iter_mut().find(|p| p.id == pane)
                         && let PaneKind::Description { symbol: current, preview, .. } = &mut p.kind
@@ -1080,12 +1123,14 @@ impl TerminalApp {
                         *preview = Some(result);
                     }
                 }
-                Response::IssuerProfile { pane, symbol, result } => {
+                Response::Des { pane, symbol, requested, source, result } => {
                     if let Some(p) = self.panes.iter_mut().find(|p| p.id == pane)
-                        && let PaneKind::Description { symbol: current, issuer, .. } = &mut p.kind
+                        && let PaneKind::Description { symbol: current, des_requested, des_source, des, .. } = &mut p.kind
                         && *current == symbol
+                        && *des_requested == Some(requested)
                     {
-                        *issuer = Some(Box::new(result));
+                        *des_source = source;
+                        *des = Some(Box::new(result));
                     }
                 }
                 Response::Quotes { asked, quotes } => {
@@ -1561,7 +1606,13 @@ impl TerminalApp {
                     n.fetched = Some(Instant::now());
                     self.worker.send(Request::News { pane: p.id, symbol: n.symbol.clone() });
                 }
-                PaneKind::Description { symbol, fetched, preview_requested, issuer_requested, .. } => {
+                PaneKind::Script(script) if script.requested.is_none_or(|t| t.elapsed() > Duration::from_secs(300)) => {
+                    script.requested = Some(Instant::now());
+                    self.worker.send(Request::RunScript {
+                        pane: p.id, symbol: script.symbol.clone(), source: script.source.clone(),
+                    });
+                }
+                PaneKind::Description { symbol, fetched, preview_requested, des_requested, des_source, .. } => {
                     if fetched.is_none_or(|t| t.elapsed() > Duration::from_secs(20)) {
                         *fetched = Some(Instant::now());
                         self.worker.send(Request::Quotes(vec![symbol.clone()]));
@@ -1570,11 +1621,21 @@ impl TerminalApp {
                         *preview_requested = Some(Instant::now());
                         self.worker.send(Request::PricePreview { pane: p.id, symbol: symbol.clone() });
                     }
-                    if tr_data::security(symbol).class == tr_core::AssetClass::Equity
-                        && issuer_requested.is_none_or(|t| t.elapsed() > Duration::from_secs(300))
-                    {
-                        *issuer_requested = Some(Instant::now());
-                        self.worker.send(Request::IssuerProfile { pane: p.id, symbol: symbol.clone() });
+                    if des_requested.is_none_or(|t| t.elapsed() > Duration::from_secs(300)) {
+                        let requested = Instant::now();
+                        *des_requested = Some(requested);
+                        self.worker.send(Request::Des {
+                            pane: p.id,
+                            symbol: symbol.clone(),
+                            requested,
+                            script: Some(
+                                self.prefs.panels.des_script.as_deref().map_or_else(
+                                    || crate::script::default_des_path(&config_dir()),
+                                    workspace::expand_home,
+                                ),
+                            ),
+                            cached: des_source.clone(),
+                        });
                     }
                 }
                 PaneKind::Options(o) if o.fetched.is_none_or(|t| t.elapsed() > Duration::from_secs(30)) => {

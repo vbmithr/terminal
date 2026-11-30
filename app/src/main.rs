@@ -19,6 +19,7 @@ mod markets_view;
 mod palette;
 mod prefs;
 mod rayforce_history;
+mod script;
 mod storage;
 mod symbol_history;
 mod theme;

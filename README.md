@@ -277,6 +277,65 @@ the import gets a numbered suffix. You can then move panes and change the linked
 **Change Security…**. Autosave writes those changes to the imported workspace. The source preset
 remains available to import again.
 
+### Scripted panes
+
+From the repository checkout, run `NVDA SCRIPT examples/financial-trends.rhai` to open a
+[Financial Trends pane](examples/financial-trends.rhai). Use an absolute path when Terminal
+is started from elsewhere. Omit `NVDA` to use the active security. Use **Change Security…**
+or add the pane to a link group with `LINK BLUE` to recalculate it for another ticker.
+
+The script receives `symbol` and an `annual` array with the cached fiscal periods, newest
+first. Each period has `period_start`, `period_end`, `currency`, `revenue`, `net_income`, and
+`diluted_eps`. Missing facts are Rhai’s `()`. The script returns an array of metric maps with
+`label`, a numeric `value` or `()`, and optional `unit` text. Terminal fetches the data and
+evaluates the script on a worker. The script runs with bounded execution and has no module
+imports or access to the filesystem, network, or pane controls.
+
+Saved layouts embed the script text. Run `SCRIPT` with the file again after editing it to open
+the revised script.
+
+### Customizing DES
+
+Terminal creates `scripts/des.rhai` in its configuration directory on startup if the file is
+missing. On Linux the usual path is `~/.config/terminal/scripts/des.rhai`. Edit that file, then
+right-click a DES tab and choose **Reload Script**. Scheduled data refreshes and security changes
+within the tab reuse the loaded script. Subsequent launches preserve your edits.
+
+To use a different file, set `des_script` in the existing `[panels]` section of `prefs.toml`, then
+restart Terminal:
+
+```toml
+[panels]
+des_script = "~/path/to/des.rhai"
+```
+
+If the selected file cannot be loaded or evaluated, DES shows the error on hover and uses the
+bundled [`des.rhai`](examples/des.rhai).
+
+The script returns the complete, ordered list of blocks. Add, remove, or move these widget maps
+to change the layout:
+
+| `widget` | Configuration |
+| --- | --- |
+| `security` | Security name and symbol |
+| `quote` | `fields` array drawn in order from `"price"`, `"snapshot"`, and `"details"` |
+| `price_preview` | Daily preview with click-through to GP |
+| `listing` | Text `title` and an ordered `fields` array of `[key, label]` pairs, as shown in the bundled script |
+| `issuer_sources` | SEC filing, issuer website, and profile refresh time |
+| `functions` | Menu for related functions |
+
+A custom text or table block needs a text `title` and can include text `lines`, a text `caption`,
+or a table with `columns` and `rows`. Table cells are strings. An optional `column_hints` array
+supplies header hover text. `decimal(value, places)` formats a number and displays an em dash
+for missing values.
+
+The script receives `symbol`, `asset_class` (for example `"Equity"` or `"Future"`), and the same
+`annual` array as a SCRIPT pane. The `issuer` map has `name`, `industry`, `business`, `cik`,
+`filing_label`, `filing_date`, and `refreshed_at`. When there is no profile, `issuer` is `()`
+and `annual` is empty. `issuer_unavailable` is true if the profile lookup failed.
+For an older issuer-only override, use the bundled layout as a starting point and insert
+your custom sections where you want them.
+
 ## Architecture
 
 ```

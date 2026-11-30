@@ -6,7 +6,8 @@ use tr_data::OrderBook;
 use super::{PaneKind, TerminalApp};
 use crate::congress_view::{self, Action};
 use crate::markets_view;
-use crate::rayforce_history::{AnnualFinancials, IssuerProfile, Listing};
+use crate::rayforce_history::{IssuerProfile, Listing};
+use crate::script::{DesBlock, DesPresentation, DesSection};
 use crate::theme::{self, amber, dp, mono, muted, text, ui_font};
 use crate::widgets;
 use crate::worker::{PricePreview, Request};
@@ -16,169 +17,204 @@ fn description(
     symbol: &str,
     listing: Option<(Listing, std::time::Duration)>,
     quote: Option<&tr_data::Quote>,
-    issuer: Option<&Result<Option<IssuerProfile>, String>>,
+    des: Option<&Result<DesPresentation, String>>,
     preview: Option<&Result<PricePreview, String>>,
 ) -> Vec<Action> {
     let security = tr_data::security(symbol);
     let mut actions = Vec::new();
     egui::ScrollArea::vertical().show(ui, |ui| {
-        let name = listing.as_ref().map(|(listing, _)| listing.name.as_str()).filter(|name| !name.is_empty());
-        if let Some(name) = name.or_else(|| security.name()) {
-            ui.heading(name);
-        }
-        ui.label(RichText::new(symbol).color(amber()));
-        if let Some(quote) = quote {
-            ui.heading(format!("{}   {:+.2}%", quote.last, quote.change_pct()));
-            let source = quote.source.as_deref().unwrap_or("Unknown source");
-            let snapshot = if let Some(ts) = chrono::DateTime::from_timestamp(quote.ts, 0).filter(|_| quote.ts > 0) {
-                format!("{source} · Snapshot {}", ts.format("%Y-%m-%d %H:%M:%S UTC"))
-            } else {
-                format!("{source} · Snapshot time unavailable")
-            };
-            ui.label(RichText::new(snapshot).color(muted()));
-            for line in quote.detail_lines(4, chrono::Utc::now().timestamp()) {
-                ui.label(line);
-            }
-        } else {
-            ui.label(RichText::new("No market snapshot available").color(muted()));
-        }
-        match preview {
-            Some(Ok(preview)) => {
-                if preview_chart(ui, &security, preview) {
-                    actions.push(Action::Command(format!("{symbol} GP")));
-                }
-            }
+        let presentation = match des {
+            Some(Ok(presentation)) => presentation,
             Some(Err(error)) => {
-                ui.label(RichText::new("Daily price preview unavailable").color(muted())).on_hover_text(error);
+                ui.label(RichText::new("DES layout unavailable").color(theme::down())).on_hover_text(error);
+                return;
             }
             None => {
-                ui.label(RichText::new("Loading daily history…").color(muted()));
+                ui.label(RichText::new("Loading DES layout…").color(muted()));
+                return;
             }
+        };
+        if let Some(error) = &presentation.override_error {
+            ui.label(RichText::new("Custom DES script failed · showing bundled DES").color(theme::down()))
+                .on_hover_text(error);
         }
-        if let Some((listing, age)) = listing {
-            ui.separator();
-            ui.label(RichText::new("Listing details").strong());
-            ui.label(RichText::new(format!("Rayforce front · Listing table fetched {}s ago", age.as_secs())).color(muted()));
-            let kind = match listing.kind.as_str() {
-                "perp" => "Perpetual",
-                "future" => "Dated future",
-                "spot" => "Spot",
-                other => other,
-            };
-            egui::Grid::new("listing-details").show(ui, |ui| {
-                for (label, value) in [
-                    ("Venue", listing.venue.as_str()),
-                    ("Kind", kind),
-                    ("Base asset", &listing.base),
-                    ("Quote currency", &listing.quote),
-                    ("Margin asset", &listing.margin),
-                    ("Venue status", &listing.status),
-                    ("Listing state", if listing.live { "Live" } else { "Not live" }),
-                ] {
-                    if !value.is_empty() {
-                        ui.label(RichText::new(label).color(muted()));
-                        ui.label(value);
-                        ui.end_row();
+        for (index, block) in presentation.sections.iter().enumerate() {
+            ui.push_id(index, |ui| match block {
+                DesBlock::Section(section) => des_section(ui, section),
+                DesBlock::Security => {
+                    let name = listing.as_ref().map(|(listing, _)| listing.name.as_str()).filter(|name| !name.is_empty());
+                    if let Some(name) = name.or_else(|| security.name()) {
+                        ui.heading(name);
+                    }
+                    ui.label(RichText::new(symbol).color(amber()));
+                }
+                DesBlock::Quote(fields) => des_quote(ui, quote, fields),
+                DesBlock::PricePreview => match preview {
+                    Some(Ok(preview)) => {
+                        if preview_chart(ui, &security, preview) {
+                            actions.push(Action::Command(format!("{symbol} GP")));
+                        }
+                    }
+                    Some(Err(error)) => {
+                        ui.label(RichText::new("Daily price preview unavailable").color(muted())).on_hover_text(error);
+                    }
+                    None => {
+                        ui.label(RichText::new("Loading daily history…").color(muted()));
+                    }
+                },
+                DesBlock::Listing { title, fields } => {
+                    if let Some((listing, age)) = &listing {
+                        des_listing(ui, listing, *age, title, fields);
                     }
                 }
-                for (label, ts) in [
-                    ("Listed", listing.listed_at),
-                    ("Expiry", listing.expires_at),
-                    ("Delisted", listing.delisted_at),
-                    ("First stored bar", listing.first_bar),
-                    ("Latest stored bar", listing.last_bar),
-                ] {
+                DesBlock::IssuerSources => match &presentation.profile {
+                    Ok(Some(profile)) => des_sources(ui, profile),
+                    Ok(None) => {}
+                    Err(error) => {
+                        ui.label(RichText::new("Issuer profile unavailable").color(muted())).on_hover_text(error);
+                    }
+                },
+                DesBlock::Functions => {
+                    ui.menu_button("Functions", |ui| {
+                        if ui.button("Chart").clicked() {
+                            actions.push(Action::Command(format!("{symbol} GP")));
+                            ui.close();
+                        }
+                        if ui.button("News").clicked() {
+                            actions.push(Action::Command(format!("{symbol} CN")));
+                            ui.close();
+                        }
+                        if matches!(security.class, tr_core::AssetClass::Equity | tr_core::AssetClass::Etf | tr_core::AssetClass::Index)
+                            && ui.button("Options").clicked()
+                        {
+                            actions.push(Action::Command(format!("{symbol} OMON")));
+                            ui.close();
+                        }
+                    });
+                }
+            });
+        }
+    });
+    actions
+}
+
+fn des_quote(ui: &mut Ui, quote: Option<&tr_data::Quote>, fields: &[String]) {
+    let Some(quote) = quote else {
+        ui.label(RichText::new("No market snapshot available").color(muted()));
+        return;
+    };
+    for field in fields {
+        match field.as_str() {
+            "price" => {
+                ui.heading(format!("{}   {:+.2}%", quote.last, quote.change_pct()));
+            }
+            "snapshot" => {
+                let source = quote.source.as_deref().unwrap_or("Unknown source");
+                let snapshot = if let Some(ts) = chrono::DateTime::from_timestamp(quote.ts, 0).filter(|_| quote.ts > 0) {
+                    format!("{source} · Snapshot {}", ts.format("%Y-%m-%d %H:%M:%S UTC"))
+                } else {
+                    format!("{source} · Snapshot time unavailable")
+                };
+                ui.label(RichText::new(snapshot).color(muted()));
+            }
+            "details" => {
+                for line in quote.detail_lines(4, chrono::Utc::now().timestamp()) {
+                    ui.label(line);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn des_listing(ui: &mut Ui, listing: &Listing, age: std::time::Duration, title: &str, fields: &[(String, String)]) {
+    ui.separator();
+    ui.label(RichText::new(title).strong());
+    ui.label(RichText::new(format!("Rayforce front · Listing table fetched {}s ago", age.as_secs())).color(muted()));
+    egui::Grid::new("listing-details").show(ui, |ui| {
+        for (key, label) in fields {
+            let value = match key.as_str() {
+                "venue" => listing.venue.as_str(),
+                "kind" => match listing.kind.as_str() {
+                    "perp" => "Perpetual",
+                    "future" => "Dated future",
+                    "spot" => "Spot",
+                    other => other,
+                },
+                "base" => &listing.base,
+                "quote" => &listing.quote,
+                "margin" => &listing.margin,
+                "status" => &listing.status,
+                "state" => if listing.live { "Live" } else { "Not live" },
+                timestamp => {
+                    let ts = match timestamp {
+                        "listed" => listing.listed_at,
+                        "expiry" => listing.expires_at,
+                        "delisted" => listing.delisted_at,
+                        "first_bar" => listing.first_bar,
+                        "last_bar" => listing.last_bar,
+                        _ => None,
+                    };
                     if let Some(time) = ts.and_then(|seconds| chrono::DateTime::from_timestamp(seconds, 0)) {
                         ui.label(RichText::new(label).color(muted()));
                         ui.label(time.format("%Y-%m-%d %H:%M:%S UTC").to_string());
                         ui.end_row();
                     }
+                    continue;
                 }
-            });
-        }
-        match issuer {
-            Some(Ok(Some(profile))) => {
-                ui.separator();
-                ui.label(RichText::new("Issuer").strong());
-                ui.label(&profile.name);
-                if !profile.industry.is_empty() {
-                    ui.label(format!("SEC industry · {}", profile.industry));
-                }
-                if profile.website.starts_with("https://") || profile.website.starts_with("http://") {
-                    ui.hyperlink_to("Issuer website", &profile.website);
-                }
-                if !profile.business.is_empty() {
-                    ui.label(RichText::new("Business · 10-K excerpt").color(muted()));
-                    ui.label(&profile.business);
-                }
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(format!("SEC EDGAR · CIK {}", profile.cik)).color(muted()));
-                    if let Some(label) = profile.filing_label() {
-                        ui.hyperlink_to(format!("{label} filed {}", profile.filing_date), &profile.filing_url);
-                    }
-                });
-                if !profile.refreshed_at.is_empty() {
-                    ui.label(RichText::new(format!("Profile refreshed {}", profile.refreshed_at)).color(muted()));
-                }
-                if !profile.annual.is_empty() {
-                    annual_financials(ui, &profile.annual, profile.filing_label());
-                }
-            }
-            Some(Err(error)) => {
-                ui.label(RichText::new("Issuer profile unavailable").color(muted())).on_hover_text(error);
-            }
-            _ => {}
-        }
-        ui.menu_button("Functions", |ui| {
-            if ui.button("Chart").clicked() {
-                actions.push(Action::Command(format!("{symbol} GP")));
-                ui.close();
-            }
-            if ui.button("News").clicked() {
-                actions.push(Action::Command(format!("{symbol} CN")));
-                ui.close();
-            }
-            if matches!(security.class, tr_core::AssetClass::Equity | tr_core::AssetClass::Etf | tr_core::AssetClass::Index)
-                && ui.button("Options").clicked()
-            {
-                actions.push(Action::Command(format!("{symbol} OMON")));
-                ui.close();
-            }
-        });
-    });
-    actions
-}
-
-fn annual_financials(ui: &mut Ui, annual: &[AnnualFinancials], filing: Option<&str>) {
-    ui.separator();
-    ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new("Annual financials").strong());
-        if let Some(label) = filing {
-            ui.label(RichText::new(label).color(muted()));
-        }
-    });
-    ui.label(RichText::new(format!("{} millions, except per-share figures", annual[0].currency)).color(muted()));
-    egui::ScrollArea::horizontal().id_salt("annual-scroll").show(ui, |ui| {
-        egui::Grid::new("annual-financials").show(ui, |ui| {
-            ui.label(RichText::new("Fiscal year ended").color(muted()));
-            for period in annual {
-                ui.label(RichText::new(&period.period_end).strong())
-                    .on_hover_text(format!("{} to {}", period.period_start, period.period_end));
-            }
-            ui.end_row();
-            for (label, value, scale, decimals) in [
-                ("Revenue", (|p: &AnnualFinancials| p.revenue) as fn(&AnnualFinancials) -> Option<f64>, 1_000_000.0, 0),
-                ("Net income", |p: &AnnualFinancials| p.net_income, 1_000_000.0, 0),
-                ("Diluted EPS", |p: &AnnualFinancials| p.diluted_eps, 1.0, 2),
-            ] {
-                ui.label(label);
-                for period in annual {
-                    ui.label(value(period).map_or_else(|| "—".into(), |v| format!("{:.decimals$}", v / scale)));
-                }
+            };
+            if !value.is_empty() {
+                ui.label(RichText::new(label).color(muted()));
+                ui.label(value);
                 ui.end_row();
             }
-        });
+        }
     });
+}
+
+fn des_section(ui: &mut Ui, section: &DesSection) {
+    ui.separator();
+    ui.label(RichText::new(&section.title).strong());
+    for line in &section.lines {
+        ui.label(line);
+    }
+    if !section.caption.is_empty() {
+        ui.label(RichText::new(&section.caption).color(muted()));
+    }
+    if !section.columns.is_empty() {
+        egui::ScrollArea::horizontal().id_salt("des-table-scroll").show(ui, |ui| {
+            egui::Grid::new("des-table").show(ui, |ui| {
+                for (column, title) in section.columns.iter().enumerate() {
+                    let header = ui.label(RichText::new(title).strong());
+                    if let Some(hint) = section.column_hints.get(column).filter(|hint| !hint.is_empty()) {
+                        header.on_hover_text(hint);
+                    }
+                }
+                ui.end_row();
+                for row in &section.rows {
+                    for cell in row {
+                        ui.label(cell);
+                    }
+                    ui.end_row();
+                }
+            });
+        });
+    }
+}
+
+fn des_sources(ui: &mut Ui, profile: &IssuerProfile) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new(format!("SEC EDGAR · CIK {}", profile.cik)).color(muted()));
+        if let Some(label) = profile.filing_label() {
+            ui.hyperlink_to(format!("{label} filed {}", profile.filing_date), &profile.filing_url);
+        }
+        if profile.website.starts_with("https://") || profile.website.starts_with("http://") {
+            ui.hyperlink_to("Issuer website", &profile.website);
+        }
+    });
+    if !profile.refreshed_at.is_empty() {
+        ui.label(RichText::new(format!("Profile refreshed {}", profile.refreshed_at)).color(muted()));
+    }
 }
 
 fn preview_chart(ui: &mut Ui, security: &tr_core::Security, preview: &PricePreview) -> bool {
@@ -314,9 +350,31 @@ impl TerminalApp {
                     n.loading = refresh;
                 }
             }
-            PaneKind::Description { symbol, issuer, preview, .. } => {
+            PaneKind::Script(pane) => {
+                ui.label(RichText::new(&pane.symbol).color(amber()));
+                match pane.output.as_ref() {
+                    Some(Ok(output)) if !output.metrics.is_empty() => {
+                        if !output.fiscal_years.is_empty() {
+                            ui.label(RichText::new(format!("Fiscal years ended {}", output.fiscal_years.join(" / "))).color(muted()));
+                        }
+                        egui::ScrollArea::vertical().show(ui, |ui| {
+                            egui::Grid::new("script-metrics").show(ui, |ui| {
+                                for metric in &output.metrics {
+                                    ui.label(&metric.label);
+                                    ui.label(metric.value.map_or_else(|| "—".into(), |v| format!("{v:.1}{}", metric.unit)));
+                                    ui.end_row();
+                                }
+                            });
+                        });
+                    }
+                    Some(Ok(_)) => { ui.label(RichText::new("No metrics returned").color(muted())); }
+                    Some(Err(error)) => { ui.label(RichText::new(error).color(theme::down())); }
+                    None => { ui.label(RichText::new("Loading script data…").color(muted())); }
+                }
+            }
+            PaneKind::Description { symbol, des, preview, .. } => {
                 actions.extend(description(
-                    ui, symbol, self.worker.cached_listing(symbol), self.quotes.get(symbol), issuer.as_deref(), preview.as_ref(),
+                    ui, symbol, self.worker.cached_listing(symbol), self.quotes.get(symbol), des.as_deref(), preview.as_ref(),
                 ));
             }
             PaneKind::Options(o) => {

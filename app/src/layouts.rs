@@ -80,6 +80,7 @@ pub enum PaneSettings {
     },
     Ticker(String),
     Description(String),
+    Script { symbol: String, name: String, source: String },
     Profile(String),
     Politicians,
     Alerts,

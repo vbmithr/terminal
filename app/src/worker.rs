@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::sync::Mutex;
 use tr_chart::gpu::{LineKind, LineRef};
@@ -115,7 +115,15 @@ pub enum Request {
         symbol: String,
     },
     Quotes(Vec<String>),
-    IssuerProfile { pane: PaneId, symbol: String },
+    Des {
+        pane: PaneId,
+        symbol: String,
+        requested: Instant,
+        script: Option<PathBuf>,
+        cached: Option<Arc<crate::script::DesSource>>,
+    },
+    OpenScript { symbol: String, path: PathBuf },
+    RunScript { pane: PaneId, symbol: String, source: String },
     PricePreview { pane: PaneId, symbol: String },
     Latest {
         limit: usize,
@@ -225,15 +233,19 @@ pub enum Response {
         asked: Vec<String>,
         quotes: Vec<Quote>,
     },
+    OpenScript { symbol: String, source: Result<(String, String), String> },
+    RunScript { pane: PaneId, symbol: String, result: Result<crate::script::ScriptOutput, String> },
     PricePreview {
         pane: PaneId,
         symbol: String,
         result: Result<PricePreview, String>,
     },
-    IssuerProfile {
+    Des {
         pane: PaneId,
         symbol: String,
-        result: Result<Option<crate::rayforce_history::IssuerProfile>, String>,
+        requested: Instant,
+        source: Option<Arc<crate::script::DesSource>>,
+        result: Result<crate::script::DesPresentation, String>,
     },
     Latest(Vec<Trade>),
     TickerTrades {
@@ -716,18 +728,48 @@ async fn handle(s: &Arc<Shared>, req: Request) {
             };
             s.send(Response::Markers { pane, symbol, trades });
         }
+        Request::OpenScript { symbol, path } => {
+            let source = rt::blocking(move || crate::script::read_source(&path).map_err(|e| format!("{}: {e:#}", path.display())))
+                .await.unwrap_or_else(|| Err("Script read failed".into()));
+            s.send(Response::OpenScript { symbol, source });
+        }
+        Request::RunScript { pane, symbol, source } => {
+            let profile = match &s.rayforce {
+                Some(history) => history.issuer_profile(&symbol).await,
+                None => Ok(None),
+            };
+            let result = match profile {
+                Ok(profile) => {
+                    let key = symbol.clone();
+                    rt::blocking(move || crate::script::evaluate(&source, &key, profile.as_ref()).map_err(|e| format!("{e:#}")))
+                        .await.unwrap_or_else(|| Err("Script evaluation failed".into()))
+                }
+                Err(error) => Err(format!("{error:#}")),
+            };
+            s.send(Response::RunScript { pane, symbol, result });
+        }
         Request::PricePreview { pane, symbol } => {
             let result = s.chart_history(&symbol, Timeframe::D1, None, PricePreview::LIMIT).await
                 .and_then(|(bars, source)| PricePreview::new(bars, source))
                 .map_err(|error| format!("{error:#}"));
             s.send(Response::PricePreview { pane, symbol, result });
         }
-        Request::IssuerProfile { pane, symbol } => {
-            let result = match &s.rayforce {
-                Some(history) => history.issuer_profile(&symbol).await.map_err(|e| format!("{e:#}")),
-                None => Ok(None),
+        Request::Des { pane, symbol, requested, script, cached } => {
+            let profile = match &s.rayforce {
+                Some(history) if tr_data::security(&symbol).class == tr_core::AssetClass::Equity => {
+                    history.issuer_profile(&symbol).await.map_err(|error| format!("{error:#}"))
+                }
+                _ => Ok(None),
             };
-            s.send(Response::IssuerProfile { pane, symbol, result });
+            let key = symbol.clone();
+            let (source, result) = rt::blocking(move || {
+                let source = cached.unwrap_or_else(|| Arc::new(crate::script::DesSource::read(script)));
+                let result = source.evaluate(&key, profile).map_err(|error| format!("{error:#}"));
+                (Some(source), result)
+            })
+            .await
+            .unwrap_or_else(|| (None, Err("DES evaluation failed".into())));
+            s.send(Response::Des { pane, symbol, requested, source, result });
         }
         Request::Quotes(symbols) => match s.quotes(&symbols).await {
             Ok(quotes) => s.send(Response::Quotes { asked: symbols, quotes }),

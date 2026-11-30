@@ -1,0 +1,475 @@
+//! Bounded, read-only Rhai panes. The host resolves data before evaluating a script.
+
+use std::{
+    io::Read,
+    path::{Path, PathBuf},
+    time::Instant,
+};
+
+use anyhow::{Context, Result, ensure};
+use rhai::{Array, Dynamic, Engine, ImmutableString, Map, Scope};
+
+use crate::rayforce_history::IssuerProfile;
+
+const SOURCE_LIMIT: usize = 16 * 1024;
+const METRIC_LIMIT: usize = 20;
+
+#[derive(Debug)]
+pub struct Metric {
+    pub label: String,
+    pub value: Option<f64>,
+    pub unit: String,
+}
+
+#[derive(Debug)]
+pub struct ScriptOutput {
+    pub metrics: Vec<Metric>,
+    pub fiscal_years: Vec<String>,
+}
+
+pub struct ScriptPane {
+    pub symbol: String,
+    pub name: String,
+    pub source: String,
+    pub requested: Option<Instant>,
+    pub output: Option<Result<ScriptOutput, String>>,
+}
+
+impl ScriptPane {
+    pub fn new(symbol: String, name: String, source: String) -> Self {
+        Self { symbol, name, source, requested: None, output: None }
+    }
+}
+
+pub fn read_source(path: &Path) -> Result<(String, String)> {
+    ensure!(path.metadata()?.is_file(), "script must be a regular file");
+    let mut source = String::new();
+    std::fs::File::open(path)?.take(SOURCE_LIMIT as u64 + 1).read_to_string(&mut source)?;
+    ensure!(source.len() <= SOURCE_LIMIT, "script exceeds 16 KiB");
+    let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Script").to_owned();
+    Ok((name, source))
+}
+
+pub fn evaluate(source: &str, symbol: &str, profile: Option<&IssuerProfile>) -> Result<ScriptOutput> {
+    ensure!(source.len() <= SOURCE_LIMIT, "script exceeds 16 KiB");
+    let periods = profile.map(|p| p.annual.as_slice()).unwrap_or_default();
+    let mut scope = panel_scope(symbol, periods);
+    let result = run(&engine(), &mut scope, source)?;
+    ensure!(result.len() <= METRIC_LIMIT, "script returned more than {METRIC_LIMIT} metrics");
+    let mut metrics = Vec::new();
+    for row in result {
+        let mut row = row.try_cast::<Map>().context("each metric must be a map")?;
+        let label =
+            row.remove("label").and_then(Dynamic::try_cast::<ImmutableString>).context("metric needs a text label")?;
+        let unit = match row.remove("unit") {
+            Some(unit) => unit.try_cast::<ImmutableString>().context("metric unit must be text")?,
+            None => ImmutableString::new(),
+        };
+        let value = match row.remove("value").context("metric needs a value")? {
+            v if v.is_unit() => None,
+            v => {
+                let value = v
+                    .as_float()
+                    .or_else(|_| v.as_int().map(|n| n as f64))
+                    .map_err(|_| anyhow::anyhow!("metric value must be a number or ()"))?;
+                ensure!(value.is_finite(), "metric value must be finite");
+                Some(value)
+            }
+        };
+        ensure!(row.is_empty(), "metric contains an unknown field");
+        metrics.push(Metric { label: label.to_string(), value, unit: unit.to_string() });
+    }
+    Ok(ScriptOutput { metrics, fiscal_years: periods.iter().map(|p| p.period_end.clone()).collect() })
+}
+
+fn engine() -> Engine {
+    let mut engine = Engine::new();
+    engine
+        .set_max_operations(20_000)
+        .set_max_call_levels(16)
+        .set_max_expr_depths(32, 16)
+        .set_max_string_size(4_096)
+        .set_max_array_size(128)
+        .set_max_map_size(32)
+        .on_print(|_| {})
+        .on_debug(|_, _, _| {});
+
+    engine
+}
+
+fn run(engine: &Engine, scope: &mut Scope<'_>, source: &str) -> Result<Array> {
+    engine.eval_with_scope::<Array>(scope, source).map_err(|error| anyhow::anyhow!("{error}"))
+}
+
+fn panel_scope(symbol: &str, periods: &[crate::rayforce_history::AnnualFinancials]) -> Scope<'static> {
+    let number = |value: Option<f64>| value.map_or(Dynamic::UNIT, Dynamic::from_float);
+    let annual: Array = periods
+        .iter()
+        .map(|p| {
+            let map = Map::from_iter([
+                ("period_start".into(), Dynamic::from(p.period_start.clone())),
+                ("period_end".into(), Dynamic::from(p.period_end.clone())),
+                ("currency".into(), Dynamic::from(p.currency.clone())),
+                ("revenue".into(), number(p.revenue)),
+                ("net_income".into(), number(p.net_income)),
+                ("diluted_eps".into(), number(p.diluted_eps)),
+            ]);
+            Dynamic::from_map(map)
+        })
+        .collect();
+    let mut scope = Scope::new();
+    scope.push_constant("symbol", symbol.to_owned());
+    scope.push_constant("annual", annual);
+    scope
+}
+
+const DEFAULT_DES: &str = include_str!("../../examples/des.rhai");
+
+pub fn default_des_path(config: &Path) -> PathBuf {
+    config.join("scripts").join("des.rhai")
+}
+
+pub fn seed_des_script(config: &Path) -> std::io::Result<()> {
+    use std::fs;
+    use std::io::{ErrorKind, Write};
+
+    let path = default_des_path(config);
+    match fs::symlink_metadata(&path) {
+        Ok(_) => return Ok(()),
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    fs::create_dir_all(config.join("scripts"))?;
+
+    // Publish the complete script without replacing a file another instance or the user created.
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let temporary =
+        path.with_extension(format!("rhai.{}.{}.seed", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&temporary)?;
+    let result = file.write_all(DEFAULT_DES.as_bytes());
+    drop(file);
+    let result = result.and_then(|()| match fs::hard_link(&temporary, &path) {
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => Ok(()),
+        result => result,
+    });
+    let _ = fs::remove_file(temporary);
+    result
+}
+
+#[derive(Debug)]
+pub struct DesPresentation {
+    pub profile: Result<Option<IssuerProfile>, String>,
+    pub sections: Vec<DesBlock>,
+    pub override_error: Option<String>,
+}
+
+#[derive(Debug)]
+pub enum DesBlock {
+    Section(Box<DesSection>),
+    Security,
+    Quote(Vec<String>),
+    Listing { title: String, fields: Vec<(String, String)> },
+    PricePreview,
+    IssuerSources,
+    Functions,
+}
+
+#[derive(Debug)]
+pub struct DesSection {
+    pub title: String,
+    pub lines: Vec<String>,
+    pub caption: String,
+    pub columns: Vec<String>,
+    pub column_hints: Vec<String>,
+    pub rows: Vec<Vec<String>>,
+}
+
+pub enum DesSource {
+    Bundled,
+    Override { source: String, path: PathBuf },
+    ReadError(String),
+}
+
+impl DesSource {
+    pub fn read(path: Option<PathBuf>) -> Self {
+        match path {
+            None => Self::Bundled,
+            Some(path) => match read_source(&path) {
+                Ok((_, source)) => Self::Override { source, path },
+                Err(error) => Self::ReadError(format!("{}: {error:#}", path.display())),
+            },
+        }
+    }
+
+    pub fn evaluate(&self, symbol: &str, profile: Result<Option<IssuerProfile>, String>) -> Result<DesPresentation> {
+        let override_error = match self {
+            Self::Bundled => None,
+            Self::ReadError(error) => Some(error.clone()),
+            Self::Override { source, path } => match describe(source, symbol, &profile) {
+                Ok(sections) => return Ok(DesPresentation { profile, sections, override_error: None }),
+                Err(error) => Some(format!("{}: {error:#}", path.display())),
+            },
+        };
+        let sections = describe(DEFAULT_DES, symbol, &profile).context("bundled DES script failed")?;
+        Ok(DesPresentation { profile, sections, override_error })
+    }
+}
+
+fn describe(source: &str, symbol: &str, profile: &Result<Option<IssuerProfile>, String>) -> Result<Vec<DesBlock>> {
+    let mut engine = engine();
+    engine.register_fn("decimal", |value: Dynamic, places: i64| {
+        let places = places.clamp(0, 8) as usize;
+        value
+            .as_float()
+            .or_else(|_| value.as_int().map(|n| n as f64))
+            .ok()
+            .filter(|value| value.is_finite())
+            .map_or_else(|| "—".into(), |value| format!("{value:.places$}"))
+    });
+    let cached = profile.as_ref().ok().and_then(Option::as_ref);
+    let periods = cached.map(|p| p.annual.as_slice()).unwrap_or_default();
+    let mut scope = panel_scope(symbol, periods);
+    scope.push_constant("asset_class", tr_data::security(symbol).class.label());
+    let issuer = cached
+        .map(|profile| {
+            Dynamic::from_map(Map::from_iter([
+                ("name".into(), Dynamic::from(profile.name.clone())),
+                ("industry".into(), Dynamic::from(profile.industry.clone())),
+                ("business".into(), Dynamic::from(profile.business.clone())),
+                ("filing_label".into(), Dynamic::from(profile.filing_label().unwrap_or_default().to_owned())),
+                ("filing_date".into(), Dynamic::from(profile.filing_date.clone())),
+                ("refreshed_at".into(), Dynamic::from(profile.refreshed_at.clone())),
+                ("cik".into(), Dynamic::from(profile.cik)),
+            ]))
+        })
+        .unwrap_or(Dynamic::UNIT);
+    scope.push_constant("issuer", issuer);
+    scope.push_constant("issuer_unavailable", profile.is_err());
+    let blocks = run(&engine, &mut scope, source)?;
+    ensure!(blocks.len() <= 12, "DES script returned more than 12 blocks");
+    blocks.into_iter().map(des_block).collect()
+}
+
+fn des_block(value: Dynamic) -> Result<DesBlock> {
+    let mut block = value.try_cast::<Map>().context("each DES block must be a map")?;
+    let Some(widget) = block.remove("widget") else {
+        return des_section(block).map(|section| DesBlock::Section(Box::new(section)));
+    };
+    let widget = des_text(widget)?;
+    let result = match widget.as_str() {
+        "security" => DesBlock::Security,
+        "quote" => {
+            let fields = des_text_array(block.remove("fields").context("quote widget needs fields")?)?;
+            ensure!(
+                fields.iter().all(|field| matches!(field.as_str(), "price" | "snapshot" | "details")),
+                "unknown DES quote field"
+            );
+            DesBlock::Quote(fields)
+        }
+        "listing" => {
+            let title = des_text(block.remove("title").context("listing widget needs a title")?)?;
+            let fields = block
+                .remove("fields")
+                .and_then(Dynamic::try_cast::<Array>)
+                .context("listing widget needs a fields array")?;
+            let fields = fields
+                .into_iter()
+                .map(|field| {
+                    let [key, label]: [String; 2] = des_text_array(field)?
+                        .try_into()
+                        .map_err(|_| anyhow::anyhow!("listing field must contain a key and label"))?;
+                    ensure!(
+                        matches!(
+                            key.as_str(),
+                            "venue"
+                                | "kind"
+                                | "base"
+                                | "quote"
+                                | "margin"
+                                | "status"
+                                | "state"
+                                | "listed"
+                                | "expiry"
+                                | "delisted"
+                                | "first_bar"
+                                | "last_bar"
+                        ),
+                        "unknown DES listing field {key}"
+                    );
+                    Ok((key, label))
+                })
+                .collect::<Result<_>>()?;
+            DesBlock::Listing { title, fields }
+        }
+        "price_preview" => DesBlock::PricePreview,
+        "issuer_sources" => DesBlock::IssuerSources,
+        "functions" => DesBlock::Functions,
+        _ => anyhow::bail!("unknown DES widget {widget}"),
+    };
+    ensure!(block.is_empty(), "DES widget contains an unknown field");
+    Ok(result)
+}
+
+fn des_section(mut section: Map) -> Result<DesSection> {
+    let title = section.remove("title").context("DES section needs a title").and_then(des_text)?;
+    let caption = section.remove("caption").map(des_text).transpose()?.unwrap_or_default();
+    let lines = section.remove("lines").map(des_text_array).transpose()?.unwrap_or_default();
+    let columns = section.remove("columns").map(des_text_array).transpose()?.unwrap_or_default();
+    let column_hints = section.remove("column_hints").map(des_text_array).transpose()?.unwrap_or_default();
+    let rows = section.remove("rows").map_or_else(
+        || Ok(Vec::new()),
+        |rows| {
+            rows.try_cast::<Array>()
+                .context("DES table rows must be an array")?
+                .into_iter()
+                .map(des_text_array)
+                .collect::<Result<Vec<_>>>()
+        },
+    )?;
+    ensure!(section.is_empty(), "DES section contains an unknown field");
+    ensure!(columns.len() <= 16 && rows.len() <= 32, "DES table exceeds 16 columns or 32 rows");
+    ensure!(
+        rows.is_empty() || (!columns.is_empty() && rows.iter().all(|row| row.len() == columns.len())),
+        "DES table rows must match its columns"
+    );
+    ensure!(column_hints.is_empty() || column_hints.len() == columns.len(), "DES column hints must match its columns");
+    Ok(DesSection { title, lines, caption, columns, column_hints, rows })
+}
+
+fn des_text(value: Dynamic) -> Result<String> {
+    value.try_cast::<ImmutableString>().map(|value| value.to_string()).context("DES text fields must be strings")
+}
+
+fn des_text_array(value: Dynamic) -> Result<Vec<String>> {
+    value.try_cast::<Array>().context("DES text list must be an array")?.into_iter().map(des_text).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rayforce_history::AnnualFinancials;
+
+    #[test]
+    fn seeded_des_is_editable_and_survives_startup() {
+        let config = crate::worker::config_dir().join("seeded-des-test");
+        seed_des_script(&config).unwrap();
+        let path = default_des_path(&config);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), DEFAULT_DES);
+        let custom = r#"[#{ widget: "security" }]"#;
+        std::fs::write(&path, custom).unwrap();
+
+        seed_des_script(&config).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), custom);
+        let des = DesSource::read(Some(path)).evaluate("EXAMPLE", Ok(None)).unwrap();
+        assert!(matches!(des.sections.as_slice(), [DesBlock::Security]));
+        std::fs::remove_dir_all(config).unwrap();
+    }
+
+    #[test]
+    fn des_renders_cached_facts() {
+        let profile = IssuerProfile {
+            cik: 1,
+            name: "Example".into(),
+            industry: "Semiconductors".into(),
+            website: String::new(),
+            business: "Makes chips.".into(),
+            filing_url: "https://www.sec.gov/Archives/edgar/data/1/example.htm".into(),
+            filing_date: "2026-01-15".into(),
+            refreshed_at: String::new(),
+            annual: vec![AnnualFinancials {
+                period_start: "2025-01-01".into(),
+                period_end: "2025-12-31".into(),
+                currency: "USD".into(),
+                revenue: Some(125_000_000.0),
+                net_income: None,
+                diluted_eps: Some(1.5),
+            }],
+        };
+        let profile = Ok(Some(profile));
+        let sections = describe(DEFAULT_DES, "EXAMPLE", &profile).unwrap();
+        let [
+            DesBlock::Security,
+            DesBlock::Quote(_),
+            DesBlock::PricePreview,
+            DesBlock::Listing { .. },
+            DesBlock::Section(issuer),
+            DesBlock::Section(annual),
+            DesBlock::IssuerSources,
+            DesBlock::Functions,
+        ] = sections.as_slice()
+        else {
+            panic!("unexpected bundled DES layout: {sections:?}");
+        };
+        assert_eq!(
+            issuer.lines,
+            ["Example", "SEC industry · Semiconductors", "Business · 10-K excerpt", "Makes chips."]
+        );
+        assert_eq!(annual.columns, ["Fiscal year ended", "2025-12-31"]);
+        assert_eq!(annual.rows, [["Revenue", "125"], ["Net income", "—"], ["Diluted EPS", "1.50"]]);
+        let bad = r#"[#{ title: "Bad table", columns: ["A"], rows: [["A", "B"]] }]"#;
+        assert!(describe(bad, "EXAMPLE", &profile).is_err());
+    }
+
+    #[test]
+    fn des_places_live_widgets_without_an_issuer_and_falls_back_on_override_error() {
+        let custom = r#"
+            if issuer == () && annual.is_empty() {
+                [#{ widget: "price_preview" }, #{ title: symbol, lines: [asset_class] },
+                 #{ widget: "quote", fields: ["snapshot", "price"] }]
+            } else {
+                []
+            }
+        "#;
+        let sections = describe(custom, "BTCUSD Curncy", &Ok(None)).unwrap();
+        let [DesBlock::PricePreview, DesBlock::Section(section), DesBlock::Quote(fields)] = sections.as_slice() else {
+            panic!("unexpected custom DES layout: {sections:?}");
+        };
+        assert_eq!(section.title, "BTCUSD Curncy");
+        assert_eq!(fields, &["snapshot", "price"]);
+        let bad = r#"[#{ widget: "listing", title: "Listing", fields: [["unknown", "Label"]] }]"#;
+        assert!(describe(bad, "BTCUSD Curncy", &Ok(None)).is_err());
+
+        let missing = Path::new("examples").join("missing-des-override.rhai");
+        let fallback = DesSource::read(Some(missing)).evaluate("EXAMPLE", Err("lookup failed".into())).unwrap();
+        assert!(fallback.override_error.is_some());
+        assert!(fallback.profile.is_err());
+        assert!(matches!(
+            fallback.sections.as_slice(),
+            [
+                DesBlock::Security,
+                DesBlock::Quote(_),
+                DesBlock::PricePreview,
+                DesBlock::Listing { .. },
+                DesBlock::IssuerSources,
+                DesBlock::Functions
+            ]
+        ));
+    }
+
+    #[test]
+    fn sample_preserves_missing_facts_and_computes_growth() {
+        let make_year = |revenue, net_income, diluted_eps| AnnualFinancials {
+            period_start: "2025-01-01".into(),
+            period_end: "2025-12-31".into(),
+            currency: "USD".into(),
+            revenue,
+            net_income,
+            diluted_eps,
+        };
+        let profile = IssuerProfile {
+            cik: 1,
+            name: "Example".into(),
+            industry: String::new(),
+            website: String::new(),
+            business: String::new(),
+            filing_url: String::new(),
+            filing_date: String::new(),
+            refreshed_at: String::new(),
+            annual: vec![make_year(Some(125.0), Some(25.0), None), make_year(Some(100.0), Some(20.0), Some(1.0))],
+        };
+        let output = evaluate(include_str!("../../examples/financial-trends.rhai"), "EXAMPLE", Some(&profile)).unwrap();
+        assert_eq!(output.metrics.iter().map(|m| m.value).collect::<Vec<_>>(), [Some(25.0), Some(20.0), None]);
+        assert!(evaluate("loop {}", "EXAMPLE", None).unwrap_err().to_string().contains("Too many operations"));
+    }
+}
