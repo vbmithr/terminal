@@ -360,7 +360,7 @@ impl TerminalApp {
                     (&["LAYOUT SAVE", "LAYOUT SAVE Desk"], "Save (as)"),
                     (&["LAYOUT NEW Rates"], "Start a new layout"),
                     (&["LAYOUT RENAME", "LAYOUT DUP", "LAYOUT DEL"], "Rename, duplicate, delete"),
-                    (&["LAYOUT EXPORT", "LAYOUT IMPORT ~/x.toml"], "Share layouts as TOML"),
+                    (&["LAYOUT EXPORT", "LAYOUT IMPORT ~/x.toml"], "Share saved layouts or import a hand-authored TOML preset"),
                     (&["LAYOUT 1", "2", "2H", "3", "4", "6"], "Preset grids (panels are kept as tabs)"),
                 ],
             );

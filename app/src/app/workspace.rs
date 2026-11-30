@@ -1273,7 +1273,7 @@ impl TerminalApp {
                 Ok(format!("Exported {name:?} to {to}"))
             }
             LayoutOp::Import(path) => {
-                let name = self.store.import(&path)?;
+                let name = self.store.import(&path, &self.prefs.panels)?;
                 self.refresh_layout_names();
                 self.switch_layout(&name);
                 Ok(format!("Imported {} as {name:?}", path.display()))

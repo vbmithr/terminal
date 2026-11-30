@@ -1,0 +1,26 @@
+preset_version = 1
+name = "Equity Research"
+columns = [["daily", "hourly"], ["description"]]
+focus = "daily"
+
+[links.blue]
+security = "NVDA US Equity"
+
+[[panes]]
+id = "daily"
+function = "GP"
+link = "blue"
+interval = "1D"
+indicators = ["SMA 20", "SMA 50"]
+
+[[panes]]
+id = "hourly"
+function = "GP"
+link = "blue"
+interval = "1H"
+indicators = []
+
+[[panes]]
+id = "description"
+function = "DES"
+link = "blue"

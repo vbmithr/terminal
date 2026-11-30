@@ -256,6 +256,27 @@ Settings › Hotkeys. On Linux and Windows ⌘ is Ctrl and ⌥ is Alt.
 | `SIDEBAR RIGHT` · `SIDEBAR` · `PREFS` · `HELP` | sidebar side or visibility · settings · help |
 | right-click chart / watchlist / feed row / sidebar toggle | context menu (chart type, indicators, draw, add to watchlist, who traded it, View menu) |
 
+### Hand-authored layout presets
+
+Run `LAYOUT IMPORT examples/equity-research.toml` from the repository checkout, or use the file’s
+absolute path. The [example preset](examples/equity-research.toml) opens a daily chart above an hourly
+chart on the left and a description pane on the right. All three start on the security declared
+under `[links.blue]`.
+
+- Set `preset_version = 1` and give the workspace a `name`.
+- Give each `[[panes]]` entry an `id` and a `function`. Supported functions are `GP`, `DES`, `CN`,
+  `OB`, `OMON`, `CONG`, `WL`, `WEI` and `GC`. For a security pane, specify its `security` or use
+  `link` to inherit it from a named color under `[links]`. `CN` and `CONG` can also open general feeds.
+- List pane IDs in `columns`, from left to right. Each column lists its panes from top to bottom.
+  Place every pane once. Set `focus` to the pane ID you want selected on open.
+- For `GP`, set `interval` and `indicators` if you want to override the chart defaults.
+  Use `indicators = []` for a chart without indicators.
+
+Terminal validates the preset, saves a regular workspace, and opens it. If the name already exists,
+the import gets a numbered suffix. You can then move panes and change the linked security with
+**Change Security…**. Autosave writes those changes to the imported workspace. The source preset
+remains available to import again.
+
 ## Architecture
 
 ```

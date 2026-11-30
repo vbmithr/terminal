@@ -3,6 +3,8 @@
 //! `<config dir>/layouts/` (`~/Library/Application Support/terminal/layouts` on macOS),
 //! so they can be shared, hand-edited, imported and exported.
 
+mod preset;
+
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
@@ -432,10 +434,15 @@ impl Store {
         storage::export(&to, doc.to_toml()?.as_bytes()).with_context(|| format!("writing {}", to.display()))
     }
 
-    /// Copy a layout file into the store (renaming on conflict). Returns its name.
-    pub fn import(&self, from: &Path) -> Result<String> {
-        let mut doc =
-            LayoutDoc::from_toml(&storage::import(from).with_context(|| format!("reading {}", from.display()))?)?;
+    /// Import a saved layout or compile a preset, renaming on conflict.
+    pub fn import(&self, from: &Path, defaults: &crate::prefs::PanelDefaults) -> Result<String> {
+        let bytes = storage::import(from).with_context(|| format!("reading {}", from.display()))?;
+        let table: toml::Table = toml::from_str(std::str::from_utf8(&bytes)?).context("parsing layout TOML")?;
+        let mut doc = if table.contains_key("preset_version") {
+            preset::from_toml(table, defaults)?
+        } else {
+            LayoutDoc::from_toml(&bytes)?
+        };
         if doc.name.trim().is_empty() {
             doc.name = from.file_stem().unwrap_or_default().to_string_lossy().into_owned();
         }
@@ -622,7 +629,7 @@ settings = "Wei"
 
         let out = store.dir.join("export/trading.toml");
         store.export("Trading", &out).unwrap();
-        let imported = store.import(&out).unwrap();
+        let imported = store.import(&out, &PanelDefaults::default()).unwrap();
         assert_eq!(imported, "Trading 2");
         assert_eq!(store.load("Trading 2").unwrap().panes, doc.panes);
 
@@ -638,6 +645,44 @@ settings = "Wei"
         store.delete("Trading").unwrap();
         assert!(store.load("Trading").is_err());
         assert!(store.delete("Trading").is_err());
+        std::fs::remove_dir_all(&store.dir).unwrap();
+    }
+
+    #[test]
+    fn imports_a_preset_as_a_regular_linked_workspace() {
+        const PRESET: &str = include_str!("../../examples/equity-research.toml");
+        let store = temp_store("preset");
+        std::fs::create_dir_all(&store.dir).unwrap();
+        let source = store.dir.join("source.toml");
+        std::fs::write(&source, PRESET).unwrap();
+
+        let name = store.import(&source, &PanelDefaults::default()).unwrap();
+        let doc = store.load(&name).unwrap();
+        assert_eq!(name, "Equity Research");
+        assert_eq!(doc.focus, Some(1));
+        assert_eq!(
+            doc.dock,
+            Node::split(
+                crate::dock::Dir::Row,
+                vec![Node::split(crate::dock::Dir::Column, vec![Node::leaf(1), Node::leaf(2)]), Node::leaf(3)],
+            )
+        );
+        assert!(doc.panes.iter().all(|p| p.link == Some(Link::Blue)));
+        assert!(matches!(&doc.panes[0].settings,
+            PaneSettings::Chart { symbol, tf: Timeframe::D1, indicators, .. }
+                if symbol == "NVDA US Equity" && indicators.len() == 2));
+        assert!(matches!(&doc.panes[1].settings,
+            PaneSettings::Chart { symbol, tf: Timeframe::H1, indicators, .. }
+                if symbol == "NVDA US Equity" && indicators.is_empty()));
+        assert_eq!(doc.panes[2].settings, PaneSettings::Description("NVDA US Equity".into()));
+        assert_eq!(store.import(&source, &PanelDefaults::default()).unwrap(), "Equity Research 2");
+        assert_eq!(std::fs::read_to_string(&source).unwrap(), PRESET);
+
+        let invalid = PRESET.replace("[\"daily\", \"hourly\"]", "[\"daily\", \"daily\"]");
+        std::fs::write(&source, invalid).unwrap();
+        let err = store.import(&source, &PanelDefaults::default()).unwrap_err();
+        assert!(format!("{err:#}").contains("placed twice"));
+        assert_eq!(store.list(), ["Equity Research", "Equity Research 2"]);
         std::fs::remove_dir_all(&store.dir).unwrap();
     }
 
