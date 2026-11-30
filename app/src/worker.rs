@@ -31,6 +31,29 @@ pub const CONGRESS_REFRESH_MIN: u64 = 30;
 /// The least time between a chart's reloads after its provider ended the live feed.
 const RELOAD_AFTER_FEED_ENDS: Duration = Duration::from_secs(5);
 
+/// Daily bars shown in a security description, with their actual historical source.
+pub struct PricePreview {
+    pub bars: Vec<Bar>,
+    pub source: String,
+    pub covers_year: bool,
+}
+
+impl PricePreview {
+    const WINDOW: i64 = 52 * 7 * 86_400;
+    const LIMIT: usize = 372;
+
+    fn new(mut bars: Vec<Bar>, source: String) -> anyhow::Result<Self> {
+        bars.retain(|bar| bar.close.is_finite() && bar.low.is_finite() && bar.high.is_finite());
+        let Some(last) = bars.last() else { anyhow::bail!("No daily bars available") };
+        let cutoff = last.ts.saturating_sub(Self::WINDOW);
+        // A week allows for the first trading session after a weekend or holiday.
+        let covers_year = bars[0].ts <= cutoff + 7 * 86_400;
+        bars.retain(|bar| bar.ts >= cutoff);
+        anyhow::ensure!(bars.len() >= 2, "Fewer than two daily bars available");
+        Ok(Self { bars, source, covers_year })
+    }
+}
+
 pub enum Request {
     Options {
         pane: PaneId,
@@ -93,6 +116,7 @@ pub enum Request {
     },
     Quotes(Vec<String>),
     IssuerProfile { pane: PaneId, symbol: String },
+    PricePreview { pane: PaneId, symbol: String },
     Latest {
         limit: usize,
     },
@@ -200,6 +224,11 @@ pub enum Response {
     Quotes {
         asked: Vec<String>,
         quotes: Vec<Quote>,
+    },
+    PricePreview {
+        pane: PaneId,
+        symbol: String,
+        result: Result<PricePreview, String>,
     },
     IssuerProfile {
         pane: PaneId,
@@ -687,6 +716,12 @@ async fn handle(s: &Arc<Shared>, req: Request) {
             };
             s.send(Response::Markers { pane, symbol, trades });
         }
+        Request::PricePreview { pane, symbol } => {
+            let result = s.chart_history(&symbol, Timeframe::D1, None, PricePreview::LIMIT).await
+                .and_then(|(bars, source)| PricePreview::new(bars, source))
+                .map_err(|error| format!("{error:#}"));
+            s.send(Response::PricePreview { pane, symbol, result });
+        }
         Request::IssuerProfile { pane, symbol } => {
             let result = match &s.rayforce {
                 Some(history) => history.issuer_profile(&symbol).await.map_err(|e| format!("{e:#}")),
@@ -1020,6 +1055,19 @@ where
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn price_preview_trims_to_a_year_and_flags_partial_history() {
+        let bars: Vec<_> = (0..370).map(|day| Bar::new(day * 86_400, 1.0, 2.0, 1.0, 2.0, 1.0)).collect();
+        let full = PricePreview::new(bars.clone(), "test".into()).unwrap();
+        assert!(full.covers_year);
+        assert_eq!(full.bars.first().unwrap().ts, 5 * 86_400);
+        assert_eq!(full.bars.last().unwrap().ts, 369 * 86_400);
+
+        let short = PricePreview::new(bars[100..].to_vec(), "test".into()).unwrap();
+        assert!(!short.covers_year);
+        assert_eq!(short.bars.len(), 270);
+    }
+
     use super::*;
 
     #[test]

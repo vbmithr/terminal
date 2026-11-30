@@ -113,6 +113,10 @@ The app exposes source and timestamps on `DES` and `GP`:
 - **Description** (`AAPL DES`): the market snapshot shows the quote's source and UTC timestamp, plus feed, delay,
   and observation time where supplied. For direct crypto ticker snapshots the timestamp is when Terminal received
   the snapshot. A missing timestamp is shown as unavailable.
+- **Daily price preview** in `DES` uses the same daily history route as `GP`, independently of the quote.
+  It shows up to 52 weeks ending at the latest available bar. The line plots daily closes and the
+  range uses daily lows and highs. With a shorter history, the label says **Available range**.
+  Click the preview to open `GP` for the listing.
 - **Listing details** in `DES` use the same resolved listing as `GP`. For `BTCUSDT BFU Perp DES`, check the
   venue, contract kind, base, quote, margin, venue status and listing state, even when a market snapshot is
   unavailable. Dated contracts also show expiry when supplied. Listing and delisting times, and the first
@@ -124,6 +128,10 @@ The app exposes source and timestamps on `DES` and `GP`:
   A listing with no cached issuer can still show its market snapshot.
   Run `terminal cli issuer NVDA` to exercise the same Rust lookup and decoder against the configured front.
   It exits with an error if the lookup fails or there is no cached profile.
+- **Annual financials** in an equity’s `DES` show the filing's current and prior fiscal years,
+  with calendar dates and reporting currency. Revenue and net income are displayed in millions and
+  diluted EPS in currency per share. The issuer's filing link applies to both columns.
+  `terminal cli issuer NVDA` prints the same values in full currency units.
 - **A watchlist** (F5, or `W` in the command line; `W ADD AAPL SPY` adds symbols): the last, the change and the
   sparkline come from the same quotes.
 - **The status bar** shows `front quotes: ...` with the front's message when a quote could not be had from it, as in

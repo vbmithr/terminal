@@ -40,7 +40,7 @@ pub fn change_text(sec: &Security, q: &Quote) -> String {
     }
 }
 
-pub(crate) fn sparkline(ui: &Ui, rect: Rect, values: &[f64], color: Color32) {
+fn sparkline(ui: &Ui, rect: Rect, values: &[f64], color: Color32) {
     let v: Vec<f64> = values.iter().copied().filter(|x| x.is_finite()).collect();
     if v.len() < 2 {
         return;

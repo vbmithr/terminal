@@ -250,6 +250,16 @@ fn issuer_report(key: &str, front: &str, profile: &crate::rayforce_history::Issu
             let _ = writeln!(out, "{label:<11}{value}");
         }
     }
+    for period in &profile.annual {
+        let _ = writeln!(out, "annual     {} to {} ({})", period.period_start, period.period_end, period.currency);
+        for (label, value) in [
+            ("revenue", period.revenue),
+            ("net_income", period.net_income),
+            ("diluted_eps", period.diluted_eps),
+        ] {
+            let _ = writeln!(out, "  {label:<13}{}", value.map_or_else(|| "unavailable".into(), |v| v.to_string()));
+        }
+    }
     out
 }
 

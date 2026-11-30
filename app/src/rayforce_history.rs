@@ -282,7 +282,17 @@ pub fn curves_of(series: &[(String, f64, Closes)]) -> Option<YieldCurves> {
     pick_curves(by_day.into_iter().map(|(ts, points)| YieldCurve { ts, points }).collect())
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
+pub struct AnnualFinancials {
+    pub period_start: String,
+    pub period_end: String,
+    pub currency: String,
+    pub revenue: Option<f64>,
+    pub net_income: Option<f64>,
+    pub diluted_eps: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct IssuerProfile {
     pub cik: i64,
     pub name: String,
@@ -292,6 +302,7 @@ pub struct IssuerProfile {
     pub filing_url: String,
     pub filing_date: String,
     pub refreshed_at: String,
+    pub annual: Vec<AnnualFinancials>,
 }
 
 impl IssuerProfile {
@@ -873,7 +884,32 @@ fn decode_issuer_profile(response: &Value) -> anyhow::Result<Option<IssuerProfil
         filing_url: field("filing_url")?,
         filing_date: field("filing_date")?,
         refreshed_at: field("refreshed_at")?,
+        annual: decode_annual_financials(dict_get(response, "annual").ok())?,
     }))
+}
+
+fn decode_annual_financials(value: Option<&Value>) -> anyhow::Result<Vec<AnnualFinancials>> {
+    let Some(table) = value.filter(|value| !matches!(value, Value::Null)) else {
+        return Ok(Vec::new());
+    };
+    let ends = texts(column(table, "period_end")?, "period_end")?;
+    let rows = ends.len();
+    let starts = texts(column(table, "period_start")?, "period_start")?;
+    let currencies = texts(column(table, "currency")?, "currency")?;
+    anyhow::ensure!(starts.len() == rows && currencies.len() == rows, "annual financials columns differ in length");
+    let revenue = optional_floats(table, "revenue", rows)?;
+    let net_income = optional_floats(table, "net_income", rows)?;
+    let diluted_eps = optional_floats(table, "diluted_eps", rows)?;
+    let mut annual: Vec<_> = (0..rows).map(|i| AnnualFinancials {
+        period_start: starts[i].clone(),
+        period_end: ends[i].clone(),
+        currency: currencies[i].clone(),
+        revenue: revenue[i],
+        net_income: net_income[i],
+        diluted_eps: diluted_eps[i],
+    }).collect();
+    annual.sort_unstable_by(|a, b| b.period_end.cmp(&a.period_end));
+    Ok(annual)
 }
 
 /// `front_describe`.
@@ -1351,6 +1387,7 @@ mod tests {
         assert_eq!(result.name, "Example Corp");
         assert!(result.business.is_empty());
         assert!(result.website.is_empty());
+        assert!(result.annual.is_empty());
         assert_eq!(result.filing_date, "2026-07-30");
         assert_eq!(result.filing_label(), Some("10-K"));
         let successor = IssuerProfile { cik: 5678, ..result };
@@ -1360,6 +1397,22 @@ mod tests {
             Value::List(vec![Value::Sym(Sym::intern("front_issuer")), listing.value()]),
         );
         assert_eq!(decode_issuer_profile(&Value::Null).unwrap(), None);
+    }
+
+    #[test]
+    fn annual_financials_are_newest_first_and_keep_missing_values() {
+        let table = Value::table(vec![
+            ("period_start", Value::Strs(vec!["2024-07-01".into(), "2025-07-01".into()])),
+            ("period_end", Value::Strs(vec!["2025-06-30".into(), "2026-06-30".into()])),
+            ("currency", Value::Strs(vec!["USD".into(), "USD".into()])),
+            ("revenue", Value::F64s(vec![281_724_000_000.0, 331_839_000_000.0])),
+            ("net_income", Value::F64s(vec![101_832_000_000.0, 133_749_000_000.0])),
+            ("diluted_eps", Value::F64s(vec![f64::NAN, 17.95])),
+        ]).expect("table");
+        let annual = decode_annual_financials(Some(&table)).unwrap();
+        assert_eq!(annual[0].period_end, "2026-06-30");
+        assert_eq!(annual[0].diluted_eps, Some(17.95));
+        assert_eq!(annual[1].diluted_eps, None);
     }
 
     #[test]

@@ -92,6 +92,8 @@ pub enum PaneKind {
     Description {
         symbol: String,
         fetched: Option<Instant>,
+        preview_requested: Option<Instant>,
+        preview: Option<Result<crate::worker::PricePreview, String>>,
         issuer_requested: Option<Instant>,
         issuer: Option<Box<Result<Option<crate::rayforce_history::IssuerProfile>, String>>>,
     },
@@ -198,7 +200,9 @@ impl BookPane {
 impl PaneKind {
     /// Short tab title.
     fn description(symbol: String) -> Self {
-        Self::Description { symbol, fetched: None, issuer_requested: None, issuer: None }
+        Self::Description {
+            symbol, fetched: None, preview_requested: None, preview: None, issuer_requested: None, issuer: None,
+        }
     }
 
     fn tab_title(&self) -> String {
@@ -1068,6 +1072,14 @@ impl TerminalApp {
                         c.on_markers(&symbol, trades);
                     }
                 }
+                Response::PricePreview { pane, symbol, result } => {
+                    if let Some(p) = self.panes.iter_mut().find(|p| p.id == pane)
+                        && let PaneKind::Description { symbol: current, preview, .. } = &mut p.kind
+                        && *current == symbol
+                    {
+                        *preview = Some(result);
+                    }
+                }
                 Response::IssuerProfile { pane, symbol, result } => {
                     if let Some(p) = self.panes.iter_mut().find(|p| p.id == pane)
                         && let PaneKind::Description { symbol: current, issuer, .. } = &mut p.kind
@@ -1549,10 +1561,14 @@ impl TerminalApp {
                     n.fetched = Some(Instant::now());
                     self.worker.send(Request::News { pane: p.id, symbol: n.symbol.clone() });
                 }
-                PaneKind::Description { symbol, fetched, issuer_requested, .. } => {
+                PaneKind::Description { symbol, fetched, preview_requested, issuer_requested, .. } => {
                     if fetched.is_none_or(|t| t.elapsed() > Duration::from_secs(20)) {
                         *fetched = Some(Instant::now());
                         self.worker.send(Request::Quotes(vec![symbol.clone()]));
+                    }
+                    if preview_requested.is_none_or(|t| t.elapsed() > Duration::from_secs(300)) {
+                        *preview_requested = Some(Instant::now());
+                        self.worker.send(Request::PricePreview { pane: p.id, symbol: symbol.clone() });
                     }
                     if tr_data::security(symbol).class == tr_core::AssetClass::Equity
                         && issuer_requested.is_none_or(|t| t.elapsed() > Duration::from_secs(300))

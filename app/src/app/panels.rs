@@ -6,10 +6,10 @@ use tr_data::OrderBook;
 use super::{PaneKind, TerminalApp};
 use crate::congress_view::{self, Action};
 use crate::markets_view;
-use crate::rayforce_history::{IssuerProfile, Listing};
+use crate::rayforce_history::{AnnualFinancials, IssuerProfile, Listing};
 use crate::theme::{self, amber, dp, mono, muted, text, ui_font};
 use crate::widgets;
-use crate::worker::Request;
+use crate::worker::{PricePreview, Request};
 
 fn description(
     ui: &mut Ui,
@@ -17,6 +17,7 @@ fn description(
     listing: Option<(Listing, std::time::Duration)>,
     quote: Option<&tr_data::Quote>,
     issuer: Option<&Result<Option<IssuerProfile>, String>>,
+    preview: Option<&Result<PricePreview, String>>,
 ) -> Vec<Action> {
     let security = tr_data::security(symbol);
     let mut actions = Vec::new();
@@ -28,10 +29,6 @@ fn description(
         ui.label(RichText::new(symbol).color(amber()));
         if let Some(quote) = quote {
             ui.heading(format!("{}   {:+.2}%", quote.last, quote.change_pct()));
-            if quote.spark.len() > 1 {
-                let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), dp(64.0)), Sense::hover());
-                markets_view::sparkline(ui, rect, &quote.spark, amber());
-            }
             let source = quote.source.as_deref().unwrap_or("Unknown source");
             let snapshot = if let Some(ts) = chrono::DateTime::from_timestamp(quote.ts, 0).filter(|_| quote.ts > 0) {
                 format!("{source} · Snapshot {}", ts.format("%Y-%m-%d %H:%M:%S UTC"))
@@ -44,6 +41,19 @@ fn description(
             }
         } else {
             ui.label(RichText::new("No market snapshot available").color(muted()));
+        }
+        match preview {
+            Some(Ok(preview)) => {
+                if preview_chart(ui, &security, preview) {
+                    actions.push(Action::Command(format!("{symbol} GP")));
+                }
+            }
+            Some(Err(error)) => {
+                ui.label(RichText::new("Daily price preview unavailable").color(muted())).on_hover_text(error);
+            }
+            None => {
+                ui.label(RichText::new("Loading daily history…").color(muted()));
+            }
         }
         if let Some((listing, age)) = listing {
             ui.separator();
@@ -110,6 +120,9 @@ fn description(
                 if !profile.refreshed_at.is_empty() {
                     ui.label(RichText::new(format!("Profile refreshed {}", profile.refreshed_at)).color(muted()));
                 }
+                if !profile.annual.is_empty() {
+                    annual_financials(ui, &profile.annual, profile.filing_label());
+                }
             }
             Some(Err(error)) => {
                 ui.label(RichText::new("Issuer profile unavailable").color(muted())).on_hover_text(error);
@@ -134,6 +147,108 @@ fn description(
         });
     });
     actions
+}
+
+fn annual_financials(ui: &mut Ui, annual: &[AnnualFinancials], filing: Option<&str>) {
+    ui.separator();
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new("Annual financials").strong());
+        if let Some(label) = filing {
+            ui.label(RichText::new(label).color(muted()));
+        }
+    });
+    ui.label(RichText::new(format!("{} millions, except per-share figures", annual[0].currency)).color(muted()));
+    egui::ScrollArea::horizontal().id_salt("annual-scroll").show(ui, |ui| {
+        egui::Grid::new("annual-financials").show(ui, |ui| {
+            ui.label(RichText::new("Fiscal year ended").color(muted()));
+            for period in annual {
+                ui.label(RichText::new(&period.period_end).strong())
+                    .on_hover_text(format!("{} to {}", period.period_start, period.period_end));
+            }
+            ui.end_row();
+            for (label, value, scale, decimals) in [
+                ("Revenue", (|p: &AnnualFinancials| p.revenue) as fn(&AnnualFinancials) -> Option<f64>, 1_000_000.0, 0),
+                ("Net income", |p: &AnnualFinancials| p.net_income, 1_000_000.0, 0),
+                ("Diluted EPS", |p: &AnnualFinancials| p.diluted_eps, 1.0, 2),
+            ] {
+                ui.label(label);
+                for period in annual {
+                    ui.label(value(period).map_or_else(|| "—".into(), |v| format!("{:.decimals$}", v / scale)));
+                }
+                ui.end_row();
+            }
+        });
+    });
+}
+
+fn preview_chart(ui: &mut Ui, security: &tr_core::Security, preview: &PricePreview) -> bool {
+    let first = &preview.bars[0];
+    let last = preview.bars.last().expect("a preview has at least two bars");
+    let (close_low, close_high, low, high) = preview.bars.iter().fold(
+        (first.close, first.close, first.low, first.high),
+        |(close_low, close_high, low, high), bar| {
+            (close_low.min(bar.close), close_high.max(bar.close), low.min(bar.low), high.max(bar.high))
+        },
+    );
+    let yield_series = security.class == tr_core::AssetClass::Govt;
+    let price = |value: f64| {
+        let decimals = security.decimals(value);
+        let suffix = if yield_series { "%" } else { "" };
+        format!("{value:.decimals$}{suffix}")
+    };
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new(if yield_series { "Daily yield" } else { "Daily price" }).strong());
+        ui.label(RichText::new(&preview.source).color(muted()));
+    });
+
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), dp(112.0)), Sense::click());
+    let painter = ui.painter_at(rect);
+    let font = mono(10.0);
+    let low_text = painter.layout_no_wrap(price(close_low), font.clone(), muted());
+    let high_text = painter.layout_no_wrap(price(close_high), font.clone(), muted());
+    let axis_width = low_text.size().x.max(high_text.size().x) + dp(6.0);
+    let plot = Rect::from_min_max(
+        rect.min + vec2(dp(2.0), dp(8.0)),
+        pos2((rect.right() - axis_width).max(rect.left() + dp(2.0)), rect.bottom() - dp(18.0)),
+    );
+    if plot.width() > 0.0 {
+        painter.hline(plot.x_range(), plot.top(), Stroke::new(1.0, theme::border()));
+        painter.hline(plot.x_range(), plot.bottom(), Stroke::new(1.0, theme::border()));
+        painter.text(pos2(rect.right(), plot.top()), Align2::RIGHT_CENTER, price(close_high), font.clone(), muted());
+        if close_low < close_high {
+            painter.text(pos2(rect.right(), plot.bottom()), Align2::RIGHT_CENTER, price(close_low), font.clone(), muted());
+        }
+        let duration = (last.ts - first.ts).max(1) as f64;
+        let points = preview.bars.iter().map(|bar| {
+            let x = ((bar.ts - first.ts) as f64 / duration) as f32;
+            let y = if close_high > close_low { ((bar.close - close_low) / (close_high - close_low)) as f32 } else { 0.5 };
+            pos2(plot.left() + plot.width() * x, plot.bottom() - plot.height() * y)
+        }).collect();
+        painter.add(egui::Shape::line(points, Stroke::new(1.4, amber())));
+        if let Some(date) = chrono::DateTime::from_timestamp(last.ts, 0) {
+            painter.text(
+                pos2(plot.right(), plot.bottom() + dp(4.0)),
+                Align2::RIGHT_TOP,
+                date.format("%Y-%m-%d").to_string(),
+                font.clone(),
+                muted(),
+            );
+        }
+        if plot.width() >= dp(130.0)
+            && let Some(date) = chrono::DateTime::from_timestamp(first.ts, 0)
+        {
+            painter.text(
+                pos2(plot.left(), plot.bottom() + dp(4.0)),
+                Align2::LEFT_TOP,
+                date.format("%Y-%m-%d").to_string(),
+                font,
+                muted(),
+            );
+        }
+    }
+    let range = if preview.covers_year { "52-week range" } else { "Available range" };
+    ui.label(RichText::new(format!("{range} · {} – {}", price(low), price(high))).color(muted()));
+    response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Open full chart (GP)").clicked()
 }
 
 impl TerminalApp {
@@ -199,9 +314,9 @@ impl TerminalApp {
                     n.loading = refresh;
                 }
             }
-            PaneKind::Description { symbol, issuer, .. } => {
+            PaneKind::Description { symbol, issuer, preview, .. } => {
                 actions.extend(description(
-                    ui, symbol, self.worker.cached_listing(symbol), self.quotes.get(symbol), issuer.as_deref(),
+                    ui, symbol, self.worker.cached_listing(symbol), self.quotes.get(symbol), issuer.as_deref(), preview.as_ref(),
                 ));
             }
             PaneKind::Options(o) => {
