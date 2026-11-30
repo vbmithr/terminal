@@ -1473,27 +1473,32 @@ impl TerminalApp {
     /// focus. Modifiers are judged per key event: the Alt release can arrive in the same frame as
     /// Alt+T, so the frame-level modifier state is unreliable.
     fn type_anywhere(&mut self, ctx: &egui::Context) {
-        let typed: String = ctx.input(|i| {
+        let (typed, pasted) = ctx.input(|i| {
             let mut chord = false;
             let mut out = String::new();
+            let mut pasted = false;
             for e in &i.events {
                 match e {
                     Event::Key { pressed: true, modifiers, .. } => {
                         chord = modifiers.alt || modifiers.ctrl || modifiers.command
                     }
-                    Event::Text(t) if !chord => out.push_str(t),
+                    Event::Text(t) if !chord => out.push_str(&t.to_ascii_uppercase()),
+                    Event::Paste(t) => {
+                        out.push_str(&t.replace(['\r', '\n'], " "));
+                        pasted = true;
+                    }
                     _ => {}
                 }
             }
-            out
+            (out, pasted)
         });
         if typed.is_empty() {
             return;
         }
-        let starts = !self.cmd.is_empty()
+        let starts = pasted || !self.cmd.is_empty()
             || typed.chars().next().is_some_and(|c| c.is_ascii_alphanumeric() || c == '^' || c == '?');
         if starts {
-            self.cmd.push_str(&typed.to_ascii_uppercase());
+            self.cmd.push_str(&typed);
             self.focus_cmd = true;
         }
     }

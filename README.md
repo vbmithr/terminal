@@ -47,7 +47,9 @@ gets the native title bar with traffic lights, window vibrancy behind the sideba
   starts a command, with a live interpretation underneath (`5` → "Interval 5 minutes") and symbol
   matches across all asset classes (catalog instantly, plus Yahoo search after a short pause);
   ↑/↓ selects and Tab and Shift+Tab cycle. Click a match or press Right or Enter on a highlighted match
-  to insert its key. Press Enter to run the completed command.
+  to insert its key. Press Enter to run the completed command. Right-click the field and choose
+  **Copy Command** to copy its contents. The copy shortcut also copies the whole command. Middle-click the field or choose **Paste** in the same
+  menu to paste from the regular clipboard.
   A ticker alone opens its chart. Security functions such as `GP`, `DES`, `CN` and `OMON` focus a matching tab or open one beside
   the current tab. Shift+Enter on a named security function opens another copy.
   ↑/↓ browses history when there are no matches. `SECF gold cmdty` opens a full search panel.

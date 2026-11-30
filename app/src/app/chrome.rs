@@ -316,6 +316,13 @@ impl TerminalApp {
 
         let id = Id::new("command-line");
         let had_focus = ui.ctx().memory(|m| m.has_focus(id));
+        if had_focus && ui.input_mut(|input| {
+            let before = input.events.len();
+            input.events.retain(|event| !matches!(event, egui::Event::Copy));
+            input.events.len() != before
+        }) && !self.cmd.is_empty() {
+            ui.ctx().copy_text(self.cmd.clone());
+        }
         let ring = anim::spring_bool(ui.ctx(), id.with("ring"), had_focus);
         let p = ui.painter();
         let radius = CornerRadius::same(6);
@@ -372,6 +379,21 @@ impl TerminalApp {
             .frame(egui::Frame::NONE);
         let highlighted = self.suggestion.and_then(|i| suggestions.get(i));
         let resp = child.add(te.lock_focus(true));
+        let mut paste = resp.middle_clicked();
+        resp.context_menu(|ui| {
+            if ui.button("Paste").clicked() {
+                paste = true;
+                ui.close();
+            }
+            if ui.add_enabled(!self.cmd.is_empty(), egui::Button::new("Copy Command")).clicked() {
+                ui.ctx().copy_text(self.cmd.clone());
+                ui.close();
+            }
+        });
+        if paste {
+            resp.request_focus();
+            ui.ctx().send_viewport_cmd(ViewportCommand::RequestPaste);
+        }
         if resp.changed() {
             self.suggestion = None;
             let q = self.cmd.trim().to_string();
@@ -1003,6 +1025,34 @@ mod tests {
         assert_eq!(app.cmd, "AAPL US Equity DES");
         frame(&mut app, vec![key(Key::Enter)]);
         assert_eq!(app.cmd_history.last().map(String::as_str), Some("AAPL US Equity DES"));
+    }
+
+    #[test]
+    fn copying_with_a_partial_selection_copies_the_whole_command() {
+        let mut app = super::super::tests::test_app();
+        let ctx = egui::Context::default();
+        let id = egui::Id::new("command-line");
+        let command = "NVDA SCRIPT /home/vb/financial-trends.rhai";
+        app.cmd = command.into();
+        app.focus_cmd = true;
+        let field = egui::Rect::from_min_size(egui::pos2(8.0, 8.0), egui::vec2(400.0, 30.0));
+        let frame = |app: &mut super::TerminalApp, events| {
+            let input = egui::RawInput { events, ..Default::default() };
+            let mut output = ctx.run_ui(input, |ui| {
+                app.command_field(ui, field);
+            });
+            output.textures_delta.clear();
+            output.platform_output.commands
+        };
+        frame(&mut app, vec![]);
+        let mut state = egui::TextEdit::load_state(&ctx, id).expect("command field state");
+        state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+            egui::text::CCursor::new(0), egui::text::CCursor::new(4),
+        )));
+        state.store(&ctx, id);
+        let copied = frame(&mut app, vec![egui::Event::Copy]);
+        assert_eq!(copied, [egui::OutputCommand::CopyText(command.into())]);
+        assert_eq!(app.cmd, command);
     }
 
     /// Shift+Enter ends a single-line field as Enter does, and the modifier can be read in the same
