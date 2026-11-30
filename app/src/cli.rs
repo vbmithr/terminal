@@ -25,6 +25,7 @@ const USAGE: &str = "usage: terminal cli <command> [args]
   history <key> [tf] [--limit N] [--end UNIX] [--rows N]
                                a page of bars from the source the chart would use (no sample fallback)
   quotes <key…>                last, previous close and change, from the source the watchlist would use
+  issuer <key>                 cached SEC issuer profile from the same front lookup as DES
   curve                        the Treasury curve now, a month and a year ago, and the source it came from
   listings [query]             what the Rayforce front lists, with coverage
   describe                     what the Rayforce front says it is, and whether its upstreams answer
@@ -110,6 +111,7 @@ async fn run(args: &[String]) -> Result<String> {
         "search" => search(rest).await,
         "history" => history(rest).await,
         "quotes" => quotes(rest).await,
+        "issuer" => issuer(rest).await,
         "curve" => curve().await,
         "listings" => listings(rest).await,
         "describe" => describe().await,
@@ -217,6 +219,39 @@ async fn fetch_from_front(route: &Route, tf: Timeframe, end: Option<i64>, limit:
     }
 }
 
+
+async fn issuer(args: &[String]) -> Result<String> {
+    let input = args.join(" ");
+    let Some(Command::Symbol(key)) = command::parse(&input) else {
+        return Err(Usage("issuer needs one security, for example NVDA US Equity".into()).into());
+    };
+    let Some(history) = crate::rayforce_history::History::configured()? else {
+        bail!("data.rayforce is not set in prefs.toml");
+    };
+    let Some(profile) = history.issuer_profile(&key).await? else {
+        bail!("the front holds no cached issuer profile for {key}");
+    };
+    Ok(issuer_report(&key, &history.address(), &profile))
+}
+
+fn issuer_report(key: &str, front: &str, profile: &crate::rayforce_history::IssuerProfile) -> String {
+    let mut out = format!("listing    {key}\nsource     SEC EDGAR via {front}\nCIK        {}\n", profile.cik);
+    for (label, value) in [
+        ("issuer", profile.name.as_str()),
+        ("industry", &profile.industry),
+        ("website", &profile.website),
+        ("form", profile.filing_label().unwrap_or("")),
+        ("filed", &profile.filing_date),
+        ("filing", &profile.filing_url),
+        ("refreshed", &profile.refreshed_at),
+        ("business", &profile.business),
+    ] {
+        if !value.is_empty() {
+            let _ = writeln!(out, "{label:<11}{value}");
+        }
+    }
+    out
+}
 
 async fn describe() -> Result<String> {
     let Some(history) = crate::rayforce_history::History::configured()? else {

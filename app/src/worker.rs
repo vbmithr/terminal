@@ -92,6 +92,7 @@ pub enum Request {
         symbol: String,
     },
     Quotes(Vec<String>),
+    IssuerProfile { pane: PaneId, symbol: String },
     Latest {
         limit: usize,
     },
@@ -199,6 +200,11 @@ pub enum Response {
     Quotes {
         asked: Vec<String>,
         quotes: Vec<Quote>,
+    },
+    IssuerProfile {
+        pane: PaneId,
+        symbol: String,
+        result: Result<Option<crate::rayforce_history::IssuerProfile>, String>,
     },
     Latest(Vec<Trade>),
     TickerTrades {
@@ -680,6 +686,13 @@ async fn handle(s: &Arc<Shared>, req: Request) {
                 Vec::new()
             };
             s.send(Response::Markers { pane, symbol, trades });
+        }
+        Request::IssuerProfile { pane, symbol } => {
+            let result = match &s.rayforce {
+                Some(history) => history.issuer_profile(&symbol).await.map_err(|e| format!("{e:#}")),
+                None => Ok(None),
+            };
+            s.send(Response::IssuerProfile { pane, symbol, result });
         }
         Request::Quotes(symbols) => match s.quotes(&symbols).await {
             Ok(quotes) => s.send(Response::Quotes { asked: symbols, quotes }),

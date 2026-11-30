@@ -89,7 +89,12 @@ pub enum PaneKind {
     News(Box<NewsPane>),
     OrderBook(Box<BookPane>),
     Options(Box<OptionsPane>),
-    Description { symbol: String, fetched: Option<Instant> },
+    Description {
+        symbol: String,
+        fetched: Option<Instant>,
+        issuer_requested: Option<Instant>,
+        issuer: Option<Box<Result<Option<crate::rayforce_history::IssuerProfile>, String>>>,
+    },
     Settings,
 }
 
@@ -192,6 +197,10 @@ impl BookPane {
 
 impl PaneKind {
     /// Short tab title.
+    fn description(symbol: String) -> Self {
+        Self::Description { symbol, fetched: None, issuer_requested: None, issuer: None }
+    }
+
     fn tab_title(&self) -> String {
         // A perp's tab says so: `xyz:AAPL PERP`.
         let short = |s: &str| {
@@ -347,7 +356,7 @@ impl PaneKind {
                 PaneKind::OrderBook(Box::new(BookPane::new(&symbol, depth, group)))
             }
             PaneSettings::Settings => PaneKind::Settings,
-            PaneSettings::Description(symbol) => PaneKind::Description { symbol, fetched: None },
+            PaneSettings::Description(symbol) => PaneKind::description(symbol),
             PaneSettings::Options { symbol, strikes, greeks } => {
                 PaneKind::Options(Box::new(OptionsPane::new(&symbol, strikes, greeks)))
             }
@@ -855,7 +864,7 @@ impl TerminalApp {
                 self.open_chart_view(&symbol, force_new);
                 return;
             }
-            Function::Description => PaneKind::Description { symbol, fetched: None },
+            Function::Description => PaneKind::description(symbol),
             Function::Congress => PaneKind::Ticker { symbol, trades: Vec::new(), loading: true },
             Function::News => PaneKind::News(Box::new(NewsPane::new(Some(symbol)))),
             Function::OrderBook(depth) => {
@@ -1057,6 +1066,14 @@ impl TerminalApp {
                 Response::Markers { pane, symbol, trades } => {
                     if let Some(c) = self.chart_mut(pane) {
                         c.on_markers(&symbol, trades);
+                    }
+                }
+                Response::IssuerProfile { pane, symbol, result } => {
+                    if let Some(p) = self.panes.iter_mut().find(|p| p.id == pane)
+                        && let PaneKind::Description { symbol: current, issuer, .. } = &mut p.kind
+                        && *current == symbol
+                    {
+                        *issuer = Some(Box::new(result));
                     }
                 }
                 Response::Quotes { asked, quotes } => {
@@ -1532,9 +1549,17 @@ impl TerminalApp {
                     n.fetched = Some(Instant::now());
                     self.worker.send(Request::News { pane: p.id, symbol: n.symbol.clone() });
                 }
-                PaneKind::Description { symbol, fetched } if fetched.is_none_or(|t| t.elapsed() > Duration::from_secs(20)) => {
-                    *fetched = Some(Instant::now());
-                    self.worker.send(Request::Quotes(vec![symbol.clone()]));
+                PaneKind::Description { symbol, fetched, issuer_requested, .. } => {
+                    if fetched.is_none_or(|t| t.elapsed() > Duration::from_secs(20)) {
+                        *fetched = Some(Instant::now());
+                        self.worker.send(Request::Quotes(vec![symbol.clone()]));
+                    }
+                    if tr_data::security(symbol).class == tr_core::AssetClass::Equity
+                        && issuer_requested.is_none_or(|t| t.elapsed() > Duration::from_secs(300))
+                    {
+                        *issuer_requested = Some(Instant::now());
+                        self.worker.send(Request::IssuerProfile { pane: p.id, symbol: symbol.clone() });
+                    }
                 }
                 PaneKind::Options(o) if o.fetched.is_none_or(|t| t.elapsed() > Duration::from_secs(30)) => {
                     o.fetched = Some(Instant::now());

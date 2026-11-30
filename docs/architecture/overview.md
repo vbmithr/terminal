@@ -37,7 +37,7 @@ front serves all market data and the providers shrink to nothing (phase 7 of the
 
 ## What Terminal asks the front
 
-The client is `app/src/rayforce_history.rs`. Five calls:
+The client is `app/src/rayforce_history.rs`.
 
 | Call | What for |
 |---|---|
@@ -46,6 +46,7 @@ The client is `app/src/rayforce_history.rs`. Five calls:
 | `front_history ref resolution end limit` | the newest `limit` bars of one listing before `end`, in time order; weeks and months are rolled up on the server |
 | `front_closes refs resolution limit` | the newest closes of many listings in one table: a yield's quote, the Treasury curve, sparklines |
 | `front_quotes refs` | the live quote of each ETF or stock asked for |
+| `front_issuer ref` | cached EDGAR issuer profile for the resolved listing, or null if it has no profile |
 
 **A listing is a `{venue symbol}` dict, and nothing is read out of a symbol's text.** What it is (kind, base, quote,
 margin, status, live, expiry) comes qualified from the source of truth, and what to call it comes from the front too:

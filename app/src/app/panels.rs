@@ -6,7 +6,7 @@ use tr_data::OrderBook;
 use super::{PaneKind, TerminalApp};
 use crate::congress_view::{self, Action};
 use crate::markets_view;
-use crate::rayforce_history::Listing;
+use crate::rayforce_history::{IssuerProfile, Listing};
 use crate::theme::{self, amber, dp, mono, muted, text, ui_font};
 use crate::widgets;
 use crate::worker::Request;
@@ -16,6 +16,7 @@ fn description(
     symbol: &str,
     listing: Option<(Listing, std::time::Duration)>,
     quote: Option<&tr_data::Quote>,
+    issuer: Option<&Result<Option<IssuerProfile>, String>>,
 ) -> Vec<Action> {
     let security = tr_data::security(symbol);
     let mut actions = Vec::new();
@@ -84,6 +85,36 @@ fn description(
                     }
                 }
             });
+        }
+        match issuer {
+            Some(Ok(Some(profile))) => {
+                ui.separator();
+                ui.label(RichText::new("Issuer").strong());
+                ui.label(&profile.name);
+                if !profile.industry.is_empty() {
+                    ui.label(format!("SEC industry · {}", profile.industry));
+                }
+                if profile.website.starts_with("https://") || profile.website.starts_with("http://") {
+                    ui.hyperlink_to("Issuer website", &profile.website);
+                }
+                if !profile.business.is_empty() {
+                    ui.label(RichText::new("Business · 10-K excerpt").color(muted()));
+                    ui.label(&profile.business);
+                }
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(format!("SEC EDGAR · CIK {}", profile.cik)).color(muted()));
+                    if let Some(label) = profile.filing_label() {
+                        ui.hyperlink_to(format!("{label} filed {}", profile.filing_date), &profile.filing_url);
+                    }
+                });
+                if !profile.refreshed_at.is_empty() {
+                    ui.label(RichText::new(format!("Profile refreshed {}", profile.refreshed_at)).color(muted()));
+                }
+            }
+            Some(Err(error)) => {
+                ui.label(RichText::new("Issuer profile unavailable").color(muted())).on_hover_text(error);
+            }
+            _ => {}
         }
         ui.menu_button("Functions", |ui| {
             if ui.button("Chart").clicked() {
@@ -168,8 +199,10 @@ impl TerminalApp {
                     n.loading = refresh;
                 }
             }
-            PaneKind::Description { symbol, .. } => {
-                actions.extend(description(ui, symbol, self.worker.cached_listing(symbol), self.quotes.get(symbol)));
+            PaneKind::Description { symbol, issuer, .. } => {
+                actions.extend(description(
+                    ui, symbol, self.worker.cached_listing(symbol), self.quotes.get(symbol), issuer.as_deref(),
+                ));
             }
             PaneKind::Options(o) => {
                 let (a, refetch) = super::options_view::options_chain(ui, o);

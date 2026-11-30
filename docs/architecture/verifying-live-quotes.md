@@ -118,6 +118,12 @@ The app exposes source and timestamps on `DES` and `GP`:
   unavailable. Dated contracts also show expiry when supplied. Listing and delisting times, and the first
   and latest stored bars, appear wherever the front reports them. The listing table fetch time is
   independent of the quote timestamp.
+- **Issuer profiles** in an equity’s `DES` come through `front_issuer` independently of prices. With
+  the EDGAR cache loaded in RFTP, look for the issuer name, SEC industry, website when provided, filing excerpt and link, and
+  profile refresh timestamp. An absent optional field, such as the website, leaves the rest of the profile visible.
+  A listing with no cached issuer can still show its market snapshot.
+  Run `terminal cli issuer NVDA` to exercise the same Rust lookup and decoder against the configured front.
+  It exits with an error if the lookup fails or there is no cached profile.
 - **A watchlist** (F5, or `W` in the command line; `W ADD AAPL SPY` adds symbols): the last, the change and the
   sparkline come from the same quotes.
 - **The status bar** shows `front quotes: ...` with the front's message when a quote could not be had from it, as in

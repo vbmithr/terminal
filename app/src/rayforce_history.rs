@@ -282,6 +282,26 @@ pub fn curves_of(series: &[(String, f64, Closes)]) -> Option<YieldCurves> {
     pick_curves(by_day.into_iter().map(|(ts, points)| YieldCurve { ts, points }).collect())
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IssuerProfile {
+    pub cik: i64,
+    pub name: String,
+    pub industry: String,
+    pub website: String,
+    pub business: String,
+    pub filing_url: String,
+    pub filing_date: String,
+    pub refreshed_at: String,
+}
+
+impl IssuerProfile {
+    pub fn filing_label(&self) -> Option<&'static str> {
+        let path = self.filing_url.strip_prefix("https://www.sec.gov/Archives/edgar/data/")?;
+        let (cik, _) = path.split_once('/')?;
+        Some(if cik.parse::<i64>().ok()? == self.cik { "10-K" } else { "Predecessor 10-K" })
+    }
+}
+
 pub struct History {
     host: String,
     port: u16,
@@ -522,6 +542,14 @@ impl History {
     /// The front's address, `host:port`.
     pub fn address(&self) -> String {
         format!("{}:{}", self.host, self.port)
+    }
+
+    pub async fn issuer_profile(&self, key: &str) -> anyhow::Result<Option<IssuerProfile>> {
+        let Some(listing) = self.resolve(key).await else { return Ok(None) };
+        let (host, port) = (self.host.clone(), self.port);
+        tokio::task::spawn_blocking(move || issuer_profile(&host, port, &listing))
+            .await
+            .context("Rayforce issuer profile task")?
     }
 
     /// What the front lists now, with coverage: one row per listing.
@@ -809,6 +837,43 @@ fn decode_live(table: &Value, refs: &[ListingRef]) -> anyhow::Result<Vec<LiveRow
         out.push(LiveRow { listing: listing.clone(), last: last[row], prev_close, ts: seconds, detail });
     }
     Ok(out)
+}
+
+fn issuer_profile(host: &str, port: u16, listing: &ListingRef) -> anyhow::Result<Option<IssuerProfile>> {
+    let request = Value::List(vec![Value::Sym(Sym::intern("front_issuer")), listing.value()]);
+    let response = answered(
+        connect(host, port)?.send_sync_timeout(&request, TIMEOUT).context("Rayforce issuer profile")?,
+    )?;
+    decode_issuer_profile(&response)
+}
+
+fn decode_issuer_profile(response: &Value) -> anyhow::Result<Option<IssuerProfile>> {
+    if matches!(response, Value::Null) {
+        return Ok(None);
+    }
+    let field = |key| match dict_get(response, key)? {
+        Value::Str(text) => Ok(text.clone()),
+        Value::Null => Ok(String::new()),
+        // A null cell read from a CSV string column retains its atom type on the wire.
+        Value::AtomFlags(flags, value) if flags & 1 != 0 && matches!(value.as_ref(), Value::Str(_)) => {
+            Ok(String::new())
+        }
+        other => anyhow::bail!("issuer {key} is {}, expected text", other.kind()),
+    };
+    let Value::I64(cik) = dict_get(response, "cik")? else {
+        anyhow::bail!("issuer CIK is not an integer");
+    };
+    anyhow::ensure!(*cik > 0, "invalid issuer CIK");
+    Ok(Some(IssuerProfile {
+        cik: *cik,
+        name: field("name")?,
+        industry: field("industry")?,
+        website: field("website")?,
+        business: field("business")?,
+        filing_url: field("filing_url")?,
+        filing_date: field("filing_date")?,
+        refreshed_at: field("refreshed_at")?,
+    }))
 }
 
 /// `front_describe`.
@@ -1261,6 +1326,40 @@ mod tests {
         request("127.0.0.1", port, &btc(), Timeframe::H1, None, 5, false).expect("fetch");
         let Value::List(items) = server.join().expect("server") else { panic!("not a list") };
         assert_eq!(items[1], btc().value());
+    }
+
+    #[test]
+    fn issuer_profile_uses_the_exact_listing_and_accepts_missing_fields() {
+        let listing = ListingRef { venue: "EQ".into(), symbol: "ABC.B".into() };
+        let names = ["cik", "name", "industry", "website", "business", "filing_url", "filing_date", "refreshed_at"];
+        let profile = Value::Dict(
+            Box::new(Value::Syms(names.into_iter().map(Sym::intern).collect())),
+            Box::new(Value::List(vec![
+                Value::I64(1234),
+                Value::Str("Example Corp".into()),
+                Value::Str("Example industry".into()),
+                Value::AtomFlags(1, Box::new(Value::Str(String::new()))),
+                Value::Null,
+                Value::Str("https://www.sec.gov/Archives/edgar/data/1234/annual.htm".into()),
+                Value::Str("2026-07-30".into()),
+                Value::Str("2026-11-29T16:00:00Z".into()),
+            ])),
+        );
+        let (port, server) = serve_one(profile);
+        let result = issuer_profile("127.0.0.1", port, &listing).expect("request").expect("profile");
+        assert_eq!(result.cik, 1234);
+        assert_eq!(result.name, "Example Corp");
+        assert!(result.business.is_empty());
+        assert!(result.website.is_empty());
+        assert_eq!(result.filing_date, "2026-07-30");
+        assert_eq!(result.filing_label(), Some("10-K"));
+        let successor = IssuerProfile { cik: 5678, ..result };
+        assert_eq!(successor.filing_label(), Some("Predecessor 10-K"));
+        assert_eq!(
+            server.join().expect("server"),
+            Value::List(vec![Value::Sym(Sym::intern("front_issuer")), listing.value()]),
+        );
+        assert_eq!(decode_issuer_profile(&Value::Null).unwrap(), None);
     }
 
     #[test]

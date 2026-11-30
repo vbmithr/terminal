@@ -677,10 +677,9 @@ impl TerminalApp {
                     **b = BookPane::new(&key, b.depth, 0.0);
                 }
             }
-            PaneKind::Description { symbol, fetched } => {
+            PaneKind::Description { symbol, .. } => {
                 if *symbol != key {
-                    *symbol = key.clone();
-                    *fetched = None;
+                    self.panes[i].kind = PaneKind::description(key.clone());
                 }
             }
             PaneKind::Options(o) => {
@@ -986,7 +985,7 @@ impl TerminalApp {
                     .unwrap_or_else(|| "BTCUSD Curncy".into());
                 PaneKind::OrderBook(Box::new(BookPane::new(&sym, d.book_depth, 0.0)))
             }
-            "DES" => PaneKind::Description { symbol: current?, fetched: None },
+            "DES" => PaneKind::description(current?),
             "OMON" | "OPT" | "OPTIONS" | "CHAIN" => {
                 let sym = given.unwrap_or_else(|| self.optionable_symbol());
                 PaneKind::Options(Box::new(super::OptionsPane::new(&sym, 12, true)))
