@@ -259,17 +259,20 @@ fn issuer_report(key: &str, front: &str, profile: &crate::rayforce_history::Issu
                 ("gross_profit", period.gross_profit, sources.map(|s| s.gross_profit_ytd_url.as_str())),
                 ("operating_income", period.operating_income, sources.map(|s| s.operating_income_ytd_url.as_str())),
                 ("net_income", period.net_income, sources.map(|s| s.net_income_ytd_url.as_str())),
+                ("operating_cash_flow", period.operating_cash_flow, sources.map(|s| s.operating_cash_flow_ytd_url.as_str())),
+                ("capital_expenditures", period.capital_expenditures, sources.map(|s| s.capital_expenditures_ytd_url.as_str())),
+                ("free_cash_flow", period.free_cash_flow(), None),
                 ("diluted_eps", period.diluted_eps, None),
             ] {
                 let value = value.map_or_else(|| "unavailable".into(), |v| v.to_string());
                 if let Some(ytd_url) = ytd_url.filter(|url| !url.is_empty())
                     && let Some(sources) = sources
                 {
-                    let _ = writeln!(out, "  {label:<13}{value} (calculated)");
-                    let _ = writeln!(out, "    full year   {}", sources.filing_url);
-                    let _ = writeln!(out, "    nine months {ytd_url}");
+                    let _ = writeln!(out, "  {label:<22}{value} (calculated)");
+                    let _ = writeln!(out, "    current filing {}", sources.filing_url);
+                    let _ = writeln!(out, "    earlier period {ytd_url}");
                 } else {
-                    let _ = writeln!(out, "  {label:<13}{value}");
+                    let _ = writeln!(out, "  {label:<22}{value}");
                 }
             }
         }

@@ -298,10 +298,12 @@ or add the pane to a link group with `LINK BLUE` to recalculate it for another t
 
 The script receives `symbol` and `annual` and `quarterly` arrays with the cached fiscal periods,
 newest first. Each period has `period_start`, `period_end`, `currency`, `revenue`, `gross_profit`,
-`operating_income`, `net_income`, and `diluted_eps`. Every quarterly row also has a `prior_year` map when there is a comparable
+`operating_income`, `net_income`, `operating_cash_flow`, `capital_expenditures`, `free_cash_flow`,
+and `diluted_eps`. Every quarterly row also has a `prior_year` map when there is a comparable
 quarter in the same currency within 350–380 days of both period boundaries. Missing facts
 and comparisons are Rhai’s `()`. Quarterly rows also have `revenue_calculated` and
-`gross_profit_calculated`, `operating_income_calculated`, and `net_income_calculated` flags. The script returns an array of metric maps with
+`gross_profit_calculated`, `operating_income_calculated`, `net_income_calculated`,
+`operating_cash_flow_calculated`, and `capital_expenditures_calculated` flags. The script returns an array of metric maps with
 `label`, a numeric `value` or `()`, and optional `unit` text. Terminal fetches the data and
 evaluates the script on a worker. The script runs with bounded execution and has no module
 imports or access to the filesystem, network, or pane controls.
@@ -340,7 +342,7 @@ to change the layout:
 | `price_preview` | Daily preview with click-through to GP |
 | `listing` | Text `title` and an ordered `fields` array of `[key, label]` pairs, as shown in the bundled script |
 | `issuer_sources` | SEC filing, issuer website, and profile refresh time |
-| `quarterly_sources` | SEC filing links for each calculated Q4 value |
+| `quarterly_sources` | SEC filing links for calculated quarter values |
 | `functions` | Menu for related functions |
 
 A custom text or table block needs a text `title` and can include text `lines`, a text `caption`,
@@ -356,10 +358,13 @@ and both arrays are empty. `issuer_unavailable` is true if the profile lookup fa
 The bundled layout shows **Quarterly financials** when the front has reported fiscal-quarter
 data, with revenue growth for quarters that have a comparable prior-year period. When the
 front calculates a Q4 figure from the full year and first nine months, DES labels it
-**Calculated** and links to the filings, which open in your default browser. Diluted EPS
-appears when the quarter has a reported value. Both tables divide gross profit, operating income, and net income by positive revenue
+**Calculated** and links to the filings, which open in your default browser. Diluted EPS appears
+when the quarter has a reported value. Both tables divide gross profit, operating income, and net income by positive revenue
 to show their respective margins. Gross and operating margins are marked **Calculated**
-when a Q4 input was derived. Fronts without quarterly
+when a Q4 input was derived. Free cash flow is operating cash flow minus capital expenditures. Capex uses cash payments for
+property, plant, and equipment, or the issuer's broader productive-assets line when applicable.
+DES marks standalone quarters derived from cumulative cash-flow figures
+**Calculated** and links their source filings. Fronts without quarterly
 data still show annual figures. Installed copies of `scripts/des.rhai`
 are preserved. To add the section to an existing customized script, copy the quarterly block
 and its helper functions from the bundled example.

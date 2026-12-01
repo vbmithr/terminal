@@ -291,6 +291,8 @@ pub struct FinancialPeriod {
     pub net_income: Option<f64>,
     pub gross_profit: Option<f64>,
     pub operating_income: Option<f64>,
+    pub operating_cash_flow: Option<f64>,
+    pub capital_expenditures: Option<f64>,
     pub diluted_eps: Option<f64>,
     pub sources: Option<Box<QuarterSources>>,
 }
@@ -302,6 +304,15 @@ pub struct QuarterSources {
     pub net_income_ytd_url: String,
     pub gross_profit_ytd_url: String,
     pub operating_income_ytd_url: String,
+    pub operating_cash_flow_ytd_url: String,
+    pub capital_expenditures_ytd_url: String,
+}
+
+impl FinancialPeriod {
+    pub fn free_cash_flow(&self) -> Option<f64> {
+        let cash = self.operating_cash_flow? - self.capital_expenditures?;
+        cash.is_finite().then_some(cash)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -916,6 +927,8 @@ fn decode_financial_periods(value: Option<&Value>) -> anyhow::Result<Vec<Financi
     let diluted_eps = optional_floats(table, "diluted_eps", rows)?;
     let gross_profit = optional_floats(table, "gross_profit", rows)?;
     let operating_income = optional_floats(table, "operating_income", rows)?;
+    let operating_cash_flow = optional_floats(table, "operating_cash_flow", rows)?;
+    let capital_expenditures = optional_floats(table, "capital_expenditures", rows)?;
     let urls = |name| -> anyhow::Result<Vec<String>> {
         let Some(values) = table.column(name)? else { return Ok(vec![String::new(); rows]) };
         let mut values = texts(values, name)?;
@@ -932,6 +945,8 @@ fn decode_financial_periods(value: Option<&Value>) -> anyhow::Result<Vec<Financi
     let net_income_urls = urls("net_income_ytd_url")?;
     let gross_profit_urls = urls("gross_profit_ytd_url")?;
     let operating_income_urls = urls("operating_income_ytd_url")?;
+    let operating_cash_flow_urls = urls("operating_cash_flow_ytd_url")?;
+    let capital_expenditures_urls = urls("capital_expenditures_ytd_url")?;
     let mut periods: Vec<_> = (0..rows).map(|i| FinancialPeriod {
         period_start: starts[i].clone(),
         period_end: ends[i].clone(),
@@ -940,6 +955,8 @@ fn decode_financial_periods(value: Option<&Value>) -> anyhow::Result<Vec<Financi
         net_income: net_income[i],
         gross_profit: gross_profit[i],
         operating_income: operating_income[i],
+        operating_cash_flow: operating_cash_flow[i],
+        capital_expenditures: capital_expenditures[i],
         diluted_eps: diluted_eps[i],
         sources: (!filing_urls[i].is_empty()).then(|| Box::new(QuarterSources {
             filing_url: filing_urls[i].clone(),
@@ -947,6 +964,8 @@ fn decode_financial_periods(value: Option<&Value>) -> anyhow::Result<Vec<Financi
             net_income_ytd_url: net_income_urls[i].clone(),
             gross_profit_ytd_url: gross_profit_urls[i].clone(),
             operating_income_ytd_url: operating_income_urls[i].clone(),
+            operating_cash_flow_ytd_url: operating_cash_flow_urls[i].clone(),
+            capital_expenditures_ytd_url: capital_expenditures_urls[i].clone(),
         })),
     }).collect();
     periods.sort_unstable_by(|a, b| b.period_end.cmp(&a.period_end));

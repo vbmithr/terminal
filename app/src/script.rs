@@ -118,6 +118,9 @@ fn period_map(period: &FinancialPeriod) -> Map {
 
 /// Match an issuer's fiscal periods using both boundaries to allow for 52/53-week calendars.
 fn prior_year_quarter<'a>(period: &FinancialPeriod, quarters: &'a [FinancialPeriod]) -> Option<&'a FinancialPeriod> {
+        ("operating_cash_flow".into(), number(period.operating_cash_flow)),
+        ("capital_expenditures".into(), number(period.capital_expenditures)),
+        ("free_cash_flow".into(), number(period.free_cash_flow())),
     let date = |text| chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d").ok();
     let near_year_before = |current: chrono::NaiveDate, earlier| {
         date(earlier).is_some_and(|earlier| (350..=380).contains(&(current - earlier).num_days()))
@@ -175,6 +178,18 @@ const DEFAULT_DES: &str = include_str!("../../examples/des.rhai");
 
 pub fn default_des_path(config: &Path) -> PathBuf {
     config.join("scripts").join("des.rhai")
+                fields.insert(
+                    "operating_cash_flow_calculated".into(),
+                    Dynamic::from_bool(
+                        period.sources.as_ref().is_some_and(|s| !s.operating_cash_flow_ytd_url.is_empty()),
+                    ),
+                );
+                fields.insert(
+                    "capital_expenditures_calculated".into(),
+                    Dynamic::from_bool(
+                        period.sources.as_ref().is_some_and(|s| !s.capital_expenditures_ytd_url.is_empty()),
+                    ),
+                );
 }
 
 pub fn seed_des_script(config: &Path) -> std::io::Result<()> {
@@ -484,6 +499,8 @@ mod tests {
                         operating_income_ytd_url: String::new(),
                     })
                 }),
+                    operating_cash_flow: Some(45_000_000.0),
+                    capital_expenditures: Some(5_000_000.0),
             })
             .collect(),
         };
@@ -495,6 +512,8 @@ mod tests {
             DesBlock::PricePreview,
             DesBlock::Listing { .. },
             DesBlock::Section(issuer),
+                    operating_cash_flow: None,
+                    capital_expenditures: None,
             DesBlock::Section(annual),
             DesBlock::Section(quarterly),
             DesBlock::QuarterlySources,
@@ -522,6 +541,8 @@ mod tests {
                 ["Diluted EPS", "1.50", "1.00"]
             ]
         );
+                operating_cash_flow: (end == "2026-09-30").then_some(20_000_000.0),
+                capital_expenditures: (end == "2026-09-30").then_some(8_000_000.0),
         assert_eq!(quarterly.columns.len(), 9);
         assert_eq!(&quarterly.rows[0][..2], ["Revenue", "120 (Calculated)"]);
         assert_eq!(&quarterly.rows[1][..2], ["Revenue YoY", "20.0%"]);
@@ -530,6 +551,8 @@ mod tests {
         assert_eq!(&quarterly.rows[3][..2], ["Gross margin", "70.0% (Calculated)"]);
         assert_eq!(&quarterly.rows[5][..2], ["Operating margin", "-5.0% (Calculated)"]);
         assert_eq!(&quarterly.rows[7][..4], ["Net margin", "-10.0%", "—", "—"]);
+                        operating_cash_flow_ytd_url: "https://www.sec.gov/Archives/edgar/data/1/q3.htm".into(),
+                        capital_expenditures_ytd_url: String::new(),
         assert!(quarterly.column_hints[1].contains("Prior year ended 2025-09-30"));
         let bad = r#"[#{ title: "Bad table", columns: ["A"], rows: [["A", "B"]] }]"#;
         assert!(describe(bad, "EXAMPLE", &profile).is_err());
@@ -567,6 +590,9 @@ mod tests {
                 DesBlock::Listing { .. },
                 DesBlock::IssuerSources,
                 DesBlock::Functions
+                ["Operating cash flow", "45", "—"],
+                ["Capital expenditures", "5", "—"],
+                ["Free cash flow", "40", "—"],
             ]
         ));
     }
@@ -578,6 +604,9 @@ mod tests {
             period_end: "2025-12-31".into(),
             currency: "USD".into(),
             revenue,
+        assert_eq!(&quarterly.rows[8][..2], ["Operating cash flow", "20 (Calculated)"]);
+        assert_eq!(&quarterly.rows[9][..2], ["Capital expenditures", "8"]);
+        assert_eq!(&quarterly.rows[10][..3], ["Free cash flow", "12 (Calculated)", "—"]);
             net_income,
             gross_profit: None,
             operating_income: None,
@@ -601,3 +630,5 @@ mod tests {
         assert!(evaluate("loop {}", "EXAMPLE", None).unwrap_err().to_string().contains("Too many operations"));
     }
 }
+            operating_cash_flow: None,
+            capital_expenditures: None,

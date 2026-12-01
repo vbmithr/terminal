@@ -234,15 +234,17 @@ fn des_quarterly_sources(ui: &mut Ui, profile: &IssuerProfile) {
             ("Gross profit", &sources.gross_profit_ytd_url),
             ("Operating income", &sources.operating_income_ytd_url),
             ("Net income", &sources.net_income_ytd_url),
+            ("Operating cash flow", &sources.operating_cash_flow_ytd_url),
+            ("Capital expenditures", &sources.capital_expenditures_ytd_url),
         ] {
             if ytd_url.is_empty() {
                 continue;
             }
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(format!("{} · {metric} calculated from", period.period_end)).color(muted()));
-                ui.hyperlink_to("10-K", &sources.filing_url);
+                ui.hyperlink_to("Current filing", &sources.filing_url);
                 if *ytd_url != sources.filing_url {
-                    ui.hyperlink_to("Q3 10-Q", ytd_url);
+                    ui.hyperlink_to("Earlier period filing", ytd_url);
                 }
             });
         }

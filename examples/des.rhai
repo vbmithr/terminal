@@ -116,10 +116,13 @@ fn financial_section(title, date_label, periods, filing, show_yoy) {
     caption += " millions, except per-share figures and percentages";
     if filing != "" {
         caption = filing + " · " + caption;
+    let operating_cash = ["Operating cash flow"];
+    let capex = ["Capital expenditures"];
+    let free_cash = ["Free cash flow"];
     }
     let rows = [revenue];
     if show_yoy { rows.push(yoy); }
-    rows += [gross, gross_margin, operating, operating_margin, income, margin, eps];
+    rows += [gross, gross_margin, operating, operating_margin, income, margin, operating_cash, capex, free_cash, eps];
     #{
         title: title,
         caption: caption,
@@ -139,3 +142,9 @@ if quarterly.len > 0 {
 sections.push(#{ widget: "issuer_sources" });
 sections.push(#{ widget: "functions" });
 sections
+        let operating_cash_calculated = show_yoy && period.operating_cash_flow_calculated;
+        let capex_calculated = show_yoy && period.capital_expenditures_calculated;
+        operating_cash.push(millions(period.operating_cash_flow, operating_cash_calculated));
+        capex.push(millions(period.capital_expenditures, capex_calculated));
+        let free_cash_calculated = operating_cash_calculated || capex_calculated;
+        free_cash.push(millions(period.free_cash_flow, free_cash_calculated));
