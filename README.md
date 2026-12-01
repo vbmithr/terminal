@@ -308,6 +308,20 @@ and comparisons are Rhai’s `()`. Quarterly rows also have `revenue_calculated`
 evaluates the script on a worker. The script runs with bounded execution and has no module
 imports or access to the filesystem, network, or pane controls.
 
+If the issuer lookup fails, both financial arrays are empty and `issuer_unavailable` is true.
+A script can still use the price series.
+
+Both SCRIPT and DES receive `daily`, an oldest-first array of up to 372 daily bars covering
+roughly the last 52 weeks of available history. Each bar has `ts` (Unix seconds), `date` (UTC),
+`open`, `high`, `low`, `close`, and `volume`. `daily_source` names the history provider and
+`daily_covers_year` says whether the series reaches the start of the window within one week.
+When history is unavailable, `daily` is empty and `daily_source` is `()`. The data follows the
+same provider and price adjustment settings as GP. DES shares this series with its preview chart.
+
+Run `NVDA SCRIPT examples/price-range.rhai` to see a
+[scripted high, low, and price return](examples/price-range.rhai). The example labels short
+histories by their available dates.
+
 Saved layouts embed the script text. Run `SCRIPT` with the file again after editing it to open
 the revised script.
 
@@ -354,6 +368,12 @@ The script receives `symbol`, `asset_class` (for example `"Equity"` or `"Future"
 `annual` and `quarterly` arrays as a SCRIPT pane. The `issuer` map has `name`, `industry`, `business`, `cik`,
 `filing_label`, `filing_date`, and `refreshed_at`. When there is no profile, `issuer` is `()`
 and both arrays are empty. `issuer_unavailable` is true if the profile lookup failed.
+
+Beside the price preview, DES computes the high, low, and close-to-close price return from
+`daily` in Rhai. For Treasury yields it shows the change in basis points. The default window
+is 52 weeks, or the available period when history is shorter. Edit `price_window_days` or the
+`price_statistics` function in `des.rhai` to change it. `price_text(value)` formats a price
+using the security's display precision.
 
 The bundled layout shows **Quarterly financials** when the front has reported fiscal-quarter
 data, with revenue growth for quarters that have a comparable prior-year period. When the

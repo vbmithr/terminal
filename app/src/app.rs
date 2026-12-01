@@ -93,7 +93,7 @@ pub enum PaneKind {
         symbol: String,
         fetched: Option<Instant>,
         preview_requested: Option<Instant>,
-        preview: Option<Result<crate::worker::PricePreview, String>>,
+        preview: Option<crate::worker::DailyPreview>,
         des_requested: Option<Instant>,
         des_reload: bool,
         des_reload_error: Option<String>,
@@ -1208,16 +1208,13 @@ impl TerminalApp {
                         script.output = Some(result);
                     }
                 }
-                Response::PricePreview { pane, symbol, result } => {
+                Response::Des { pane, symbol, requested, reloaded, preview, source, result } => {
                     if let Some(p) = self.panes.iter_mut().find(|p| p.id == pane)
-                        && let PaneKind::Description { symbol: current, preview, .. } = &mut p.kind
-                        && *current == symbol
+                        && let PaneKind::Description { symbol: key, preview: current, des_requested, .. } = &mut p.kind
+                        && *key == symbol
+                        && *des_requested == Some(requested)
                     {
-                        *preview = Some(result);
-                    }
-                }
-                Response::Des { pane, symbol, requested, reloaded, source, result } => {
-                    if let Some(p) = self.panes.iter_mut().find(|p| p.id == pane) {
+                        *current = Some(preview);
                         p.kind.accept_des_layout(&symbol, requested, reloaded, source, result);
                     }
                 }
@@ -1711,18 +1708,21 @@ impl TerminalApp {
                         pane: p.id, symbol: script.symbol.clone(), source: script.source.clone(),
                     });
                 }
-                PaneKind::Description { symbol, fetched, preview_requested, des_requested, des_reload, des_source, .. } => {
+                PaneKind::Description { symbol, fetched, preview_requested, preview, des_requested, des_reload, des_source, .. } => {
                     if fetched.is_none_or(|t| t.elapsed() > Duration::from_secs(20)) {
                         *fetched = Some(Instant::now());
                         self.worker.send(Request::Quotes(vec![symbol.clone()]));
                     }
-                    if preview_requested.is_none_or(|t| t.elapsed() > Duration::from_secs(300)) {
-                        *preview_requested = Some(Instant::now());
-                        self.worker.send(Request::PricePreview { pane: p.id, symbol: symbol.clone() });
-                    }
-                    if des_requested.is_none_or(|t| t.elapsed() > Duration::from_secs(300)) {
+                    let preview_due = preview_requested.is_none_or(|t| t.elapsed() > Duration::from_secs(300));
+                    if preview_due || des_requested.is_none_or(|t| t.elapsed() > Duration::from_secs(300)) {
                         let requested = Instant::now();
                         *des_requested = Some(requested);
+                        let cached_preview = if preview_due || preview.is_none() {
+                            *preview_requested = Some(requested);
+                            None
+                        } else {
+                            preview.clone()
+                        };
                         self.worker.send(Request::Des {
                             pane: p.id,
                             symbol: symbol.clone(),
@@ -1730,6 +1730,7 @@ impl TerminalApp {
                             script: Some(des_script_path(&self.prefs.panels)),
                             reload: std::mem::take(des_reload),
                             cached: des_source.clone(),
+                            preview: cached_preview,
                         });
                     }
                 }
@@ -2072,7 +2073,7 @@ mod tests {
             now
         };
 
-        let evaluate = |source: &DesSource| source.evaluate("NVDA", Ok(None)).map_err(|error| error.to_string());
+        let evaluate = |source: &DesSource| source.evaluate("NVDA", Ok(None), None).map_err(|error| error.to_string());
         let first = request(&mut pane);
         pane.accept_des_layout("NVDA", first, false, Some(good.clone()), evaluate(&good));
         let broken = request(&mut pane);

@@ -1,20 +1,60 @@
 // The bundled DES layout. Reorder or remove blocks to customize it.
+fn price_statistics(bars, days, is_yield) {
+    if bars.len < 2 { return (); }
+    let last = bars[bars.len - 1];
+    let cutoff = last.ts - days * 86400;
+    let first = last;
+    let high = last.high;
+    let low = last.low;
+    for bar in bars {
+        if bar.ts >= cutoff {
+            if bar.ts < first.ts { first = bar; }
+            high = max(high, bar.high);
+            low = min(low, bar.low);
+        }
+    }
+    if first.ts == last.ts { return (); }
+
+    let title = "Available-period statistics";
+    if first.ts <= cutoff + 7 * 86400 {
+        title = if days == 364 { "52-week statistics" } else { days.to_string() + "-day statistics" };
+    }
+    let low_text = price_text(low);
+    let high_text = price_text(high);
+    let change = "Price return —";
+    if is_yield {
+        low_text += "%";
+        high_text += "%";
+        let bps = (last.close - first.close) * 100.0;
+        change = "Yield change " + decimal(bps, 1) + " bps";
+    } else if first.close > 0.0 {
+        let percent = (last.close / first.close - 1.0) * 100.0;
+        change = "Price return " + decimal(percent, 1) + "%";
+    }
+    let summary = "Low " + low_text + " · High " + high_text + " · " + change;
+    #{ title: title, caption: summary }
+}
+
+// Set a shorter window here to calculate statistics over fewer calendar days.
+let price_window_days = 364;
 let sections = [
     #{ widget: "security" },
     #{ widget: "quote", fields: ["price", "snapshot", "details"] },
-    #{ widget: "price_preview" },
-    #{
-        widget: "listing",
-        title: "Listing details",
-        fields: [
-            ["venue", "Venue"], ["kind", "Kind"], ["base", "Base asset"],
-            ["quote", "Quote currency"], ["margin", "Margin asset"],
-            ["status", "Venue status"], ["state", "Listing state"],
-            ["listed", "Listed"], ["expiry", "Expiry"], ["delisted", "Delisted"],
-            ["first_bar", "First stored bar"], ["last_bar", "Latest stored bar"]
-        ]
-    }
+    #{ widget: "price_preview" }
 ];
+let stats = price_statistics(daily, price_window_days, asset_class == "Govt");
+if stats != () { sections.push(stats); }
+sections.push(#{
+    widget: "listing",
+    title: "Listing details",
+    fields: [
+        ["venue", "Venue"], ["kind", "Kind"], ["base", "Base asset"],
+        ["quote", "Quote currency"], ["margin", "Margin asset"],
+        ["status", "Venue status"], ["state", "Listing state"],
+        ["listed", "Listed"], ["expiry", "Expiry"], ["delisted", "Delisted"],
+        ["first_bar", "First stored bar"], ["last_bar", "Latest stored bar"]
+    ]
+});
 
 if issuer != () {
     let lines = [issuer.name];
@@ -76,6 +116,9 @@ fn financial_section(title, date_label, periods, filing, show_yoy) {
     let operating_margin = ["Operating margin"];
     let income = ["Net income"];
     let margin = ["Net margin"];
+    let operating_cash = ["Operating cash flow"];
+    let capex = ["Capital expenditures"];
+    let free_cash = ["Free cash flow"];
     let eps = ["Diluted EPS"];
     let yoy = ["Revenue YoY"];
     let currency = periods[0].currency;
@@ -105,6 +148,12 @@ fn financial_section(title, date_label, periods, filing, show_yoy) {
         income.push(millions(period.net_income, income_calculated));
         let margin_value = margin_percent(period.revenue, period.net_income, false);
         margin.push(margin_value);
+        let operating_cash_calculated = show_yoy && period.operating_cash_flow_calculated;
+        let capex_calculated = show_yoy && period.capital_expenditures_calculated;
+        operating_cash.push(millions(period.operating_cash_flow, operating_cash_calculated));
+        capex.push(millions(period.capital_expenditures, capex_calculated));
+        let free_cash_calculated = operating_cash_calculated || capex_calculated;
+        free_cash.push(millions(period.free_cash_flow, free_cash_calculated));
         eps.push(decimal(period.diluted_eps, 2));
         if show_yoy {
             let change = quarter_yoy(period);
@@ -116,9 +165,6 @@ fn financial_section(title, date_label, periods, filing, show_yoy) {
     caption += " millions, except per-share figures and percentages";
     if filing != "" {
         caption = filing + " · " + caption;
-    let operating_cash = ["Operating cash flow"];
-    let capex = ["Capital expenditures"];
-    let free_cash = ["Free cash flow"];
     }
     let rows = [revenue];
     if show_yoy { rows.push(yoy); }
@@ -142,9 +188,3 @@ if quarterly.len > 0 {
 sections.push(#{ widget: "issuer_sources" });
 sections.push(#{ widget: "functions" });
 sections
-        let operating_cash_calculated = show_yoy && period.operating_cash_flow_calculated;
-        let capex_calculated = show_yoy && period.capital_expenditures_calculated;
-        operating_cash.push(millions(period.operating_cash_flow, operating_cash_calculated));
-        capex.push(millions(period.capital_expenditures, capex_calculated));
-        let free_cash_calculated = operating_cash_calculated || capex_calculated;
-        free_cash.push(millions(period.free_cash_flow, free_cash_calculated));

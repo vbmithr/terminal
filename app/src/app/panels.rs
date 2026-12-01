@@ -10,7 +10,7 @@ use crate::rayforce_history::{IssuerProfile, Listing};
 use crate::script::{DesBlock, DesPresentation, DesSection};
 use crate::theme::{self, amber, dp, mono, muted, text, ui_font};
 use crate::widgets;
-use crate::worker::{PricePreview, Request};
+use crate::worker::{DailyPreview, PricePreview, Request};
 
 fn description(
     ui: &mut Ui,
@@ -19,7 +19,7 @@ fn description(
     quote: Option<&tr_data::Quote>,
     des: Option<&Result<DesPresentation, String>>,
     reload_error: Option<&str>,
-    preview: Option<&Result<PricePreview, String>>,
+    preview: Option<&DailyPreview>,
 ) -> Vec<Action> {
     let security = tr_data::security(symbol);
     let mut actions = Vec::new();
@@ -254,11 +254,9 @@ fn des_quarterly_sources(ui: &mut Ui, profile: &IssuerProfile) {
 fn preview_chart(ui: &mut Ui, security: &tr_core::Security, preview: &PricePreview) -> bool {
     let first = &preview.bars[0];
     let last = preview.bars.last().expect("a preview has at least two bars");
-    let (close_low, close_high, low, high) = preview.bars.iter().fold(
-        (first.close, first.close, first.low, first.high),
-        |(close_low, close_high, low, high), bar| {
-            (close_low.min(bar.close), close_high.max(bar.close), low.min(bar.low), high.max(bar.high))
-        },
+    let (close_low, close_high) = preview.bars.iter().fold(
+        (first.close, first.close),
+        |(low, high), bar| (low.min(bar.close), high.max(bar.close)),
     );
     let yield_series = security.class == tr_core::AssetClass::Govt;
     let price = |value: f64| {
@@ -316,8 +314,6 @@ fn preview_chart(ui: &mut Ui, security: &tr_core::Security, preview: &PricePrevi
             );
         }
     }
-    let range = if preview.covers_year { "52-week range" } else { "Available range" };
-    ui.label(RichText::new(format!("{range} · {} – {}", price(low), price(high))).color(muted()));
     response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Open full chart (GP)").clicked()
 }
 

@@ -10,6 +10,7 @@ use anyhow::{Context, Result, ensure};
 use rhai::{Array, Dynamic, Engine, ImmutableString, Map, Scope};
 
 use crate::rayforce_history::{FinancialPeriod, IssuerProfile};
+use crate::worker::PricePreview;
 
 const SOURCE_LIMIT: usize = 16 * 1024;
 const METRIC_LIMIT: usize = 20;
@@ -50,10 +51,15 @@ pub fn read_source(path: &Path) -> Result<(String, String)> {
     Ok((name, source))
 }
 
-pub fn evaluate(source: &str, symbol: &str, profile: Option<&IssuerProfile>) -> Result<ScriptOutput> {
+pub fn evaluate(
+    source: &str,
+    symbol: &str,
+    profile: Result<Option<&IssuerProfile>, &str>,
+    daily: Option<&PricePreview>,
+) -> Result<ScriptOutput> {
     ensure!(source.len() <= SOURCE_LIMIT, "script exceeds 16 KiB");
-    let periods = profile.map(|p| p.annual.as_slice()).unwrap_or_default();
-    let mut scope = panel_scope(symbol, profile);
+    let periods = profile.ok().flatten().map(|p| p.annual.as_slice()).unwrap_or_default();
+    let mut scope = panel_scope(symbol, profile, daily);
     let result = run(&engine(), &mut scope, source)?;
     ensure!(result.len() <= METRIC_LIMIT, "script returned more than {METRIC_LIMIT} metrics");
     let mut metrics = Vec::new();
@@ -89,9 +95,9 @@ fn engine() -> Engine {
         .set_max_call_levels(16)
         .set_max_expr_depths(32, 16)
         .set_max_string_size(4_096)
-        .set_max_array_size(128)
-        // Rhai counts nested map entries when scripts pass financial arrays to helpers.
-        .set_max_map_size(192)
+        .set_max_array_size(512)
+        // Rhai counts nested entries when a script passes the full daily input to a helper.
+        .set_max_map_size(4_096)
         .on_print(|_| {})
         .on_debug(|_, _, _| {});
 
@@ -112,15 +118,15 @@ fn period_map(period: &FinancialPeriod) -> Map {
         ("net_income".into(), number(period.net_income)),
         ("gross_profit".into(), number(period.gross_profit)),
         ("operating_income".into(), number(period.operating_income)),
+        ("operating_cash_flow".into(), number(period.operating_cash_flow)),
+        ("capital_expenditures".into(), number(period.capital_expenditures)),
+        ("free_cash_flow".into(), number(period.free_cash_flow())),
         ("diluted_eps".into(), number(period.diluted_eps)),
     ])
 }
 
 /// Match an issuer's fiscal periods using both boundaries to allow for 52/53-week calendars.
 fn prior_year_quarter<'a>(period: &FinancialPeriod, quarters: &'a [FinancialPeriod]) -> Option<&'a FinancialPeriod> {
-        ("operating_cash_flow".into(), number(period.operating_cash_flow)),
-        ("capital_expenditures".into(), number(period.capital_expenditures)),
-        ("free_cash_flow".into(), number(period.free_cash_flow())),
     let date = |text| chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d").ok();
     let near_year_before = |current: chrono::NaiveDate, earlier| {
         date(earlier).is_some_and(|earlier| (350..=380).contains(&(current - earlier).num_days()))
@@ -136,7 +142,12 @@ fn prior_year_quarter<'a>(period: &FinancialPeriod, quarters: &'a [FinancialPeri
     matches.next().is_none().then_some(matched)
 }
 
-fn panel_scope(symbol: &str, profile: Option<&IssuerProfile>) -> Scope<'static> {
+fn panel_scope(
+    symbol: &str,
+    issuer: Result<Option<&IssuerProfile>, &str>,
+    daily: Option<&PricePreview>,
+) -> Scope<'static> {
+    let profile = issuer.ok().flatten();
     let annual = profile.map(|p| p.annual.as_slice()).unwrap_or_default();
     let quarterly = profile.map(|p| p.quarterly.as_slice()).unwrap_or_default();
     let mut scope = Scope::new();
@@ -167,17 +178,6 @@ fn panel_scope(symbol: &str, profile: Option<&IssuerProfile>) -> Scope<'static> 
                     "operating_income_calculated".into(),
                     Dynamic::from_bool(period.sources.as_ref().is_some_and(|s| !s.operating_income_ytd_url.is_empty())),
                 );
-                Dynamic::from_map(fields)
-            })
-            .collect::<Array>(),
-    );
-    scope
-}
-
-const DEFAULT_DES: &str = include_str!("../../examples/des.rhai");
-
-pub fn default_des_path(config: &Path) -> PathBuf {
-    config.join("scripts").join("des.rhai")
                 fields.insert(
                     "operating_cash_flow_calculated".into(),
                     Dynamic::from_bool(
@@ -190,6 +190,40 @@ pub fn default_des_path(config: &Path) -> PathBuf {
                         period.sources.as_ref().is_some_and(|s| !s.capital_expenditures_ytd_url.is_empty()),
                     ),
                 );
+                Dynamic::from_map(fields)
+            })
+            .collect::<Array>(),
+    );
+    scope.push_constant("issuer_unavailable", issuer.is_err());
+    let bars = daily.map_or(&[][..], |daily| daily.bars.as_slice());
+    let number = |value: f64| if value.is_finite() { Dynamic::from_float(value) } else { Dynamic::UNIT };
+    let daily_bars = bars[bars.len().saturating_sub(PricePreview::LIMIT)..]
+        .iter()
+        .map(|bar| {
+            let date = chrono::DateTime::from_timestamp(bar.ts, 0)
+                .map(|date| date.date_naive().to_string())
+                .unwrap_or_default();
+            Dynamic::from_map(Map::from_iter([
+                ("ts".into(), Dynamic::from_int(bar.ts)),
+                ("date".into(), Dynamic::from(date)),
+                ("open".into(), number(bar.open)),
+                ("high".into(), number(bar.high)),
+                ("low".into(), number(bar.low)),
+                ("close".into(), number(bar.close)),
+                ("volume".into(), number(bar.volume)),
+            ]))
+        })
+        .collect::<Array>();
+    scope.push_constant("daily", daily_bars);
+    scope.push_constant("daily_covers_year", daily.is_some_and(|daily| daily.covers_year));
+    scope.push_constant("daily_source", daily.map_or(Dynamic::UNIT, |daily| Dynamic::from(daily.source.clone())));
+    scope
+}
+
+const DEFAULT_DES: &str = include_str!("../../examples/des.rhai");
+
+pub fn default_des_path(config: &Path) -> PathBuf {
+    config.join("scripts").join("des.rhai")
 }
 
 pub fn seed_des_script(config: &Path) -> std::io::Result<()> {
@@ -266,24 +300,32 @@ impl DesSource {
         }
     }
 
-    pub fn evaluate(&self, symbol: &str, profile: Result<Option<IssuerProfile>, String>) -> Result<DesPresentation> {
+    pub fn evaluate(
+        &self,
+        symbol: &str,
+        profile: Result<Option<IssuerProfile>, String>,
+        daily: Option<&PricePreview>,
+    ) -> Result<DesPresentation> {
         let override_error = match self {
             Self::Bundled => None,
             Self::ReadError(error) => Some(error.clone()),
-            Self::Override { source, path } => match describe(source, symbol, &profile) {
+            Self::Override { source, path } => match describe(source, symbol, &profile, daily) {
                 Ok(sections) => return Ok(DesPresentation { profile, sections, override_error: None }),
                 Err(error) => Some(format!("{}: {error:#}", path.display())),
             },
         };
-        let sections = describe(DEFAULT_DES, symbol, &profile).context("bundled DES script failed")?;
+        let sections = describe(DEFAULT_DES, symbol, &profile, daily).context("bundled DES script failed")?;
         Ok(DesPresentation { profile, sections, override_error })
     }
 }
 
-fn describe(source: &str, symbol: &str, profile: &Result<Option<IssuerProfile>, String>) -> Result<Vec<DesBlock>> {
+fn describe(
+    source: &str,
+    symbol: &str,
+    profile: &Result<Option<IssuerProfile>, String>,
+    daily: Option<&PricePreview>,
+) -> Result<Vec<DesBlock>> {
     let mut engine = engine();
-    // Rhai counts nested array entries across the whole layout, including both financial tables.
-    engine.set_max_array_size(256);
     engine.register_fn("decimal", |value: Dynamic, places: i64| {
         let places = places.clamp(0, 8) as usize;
         value
@@ -293,9 +335,16 @@ fn describe(source: &str, symbol: &str, profile: &Result<Option<IssuerProfile>, 
             .filter(|value| value.is_finite())
             .map_or_else(|| "—".into(), |value| format!("{value:.places$}"))
     });
-    let cached = profile.as_ref().ok().and_then(Option::as_ref);
-    let mut scope = panel_scope(symbol, cached);
-    scope.push_constant("asset_class", tr_data::security(symbol).class.label());
+    let security = tr_data::security(symbol);
+    let asset_class = security.class.label();
+    engine.register_fn("price_text", move |value: f64| {
+        let places = security.decimals(value);
+        format!("{value:.places$}")
+    });
+    let profile = profile.as_ref().map(Option::as_ref).map_err(String::as_str);
+    let mut scope = panel_scope(symbol, profile, daily);
+    let cached = profile.ok().flatten();
+    scope.push_constant("asset_class", asset_class);
     let issuer = cached
         .map(|profile| {
             Dynamic::from_map(Map::from_iter([
@@ -310,7 +359,6 @@ fn describe(source: &str, symbol: &str, profile: &Result<Option<IssuerProfile>, 
         })
         .unwrap_or(Dynamic::UNIT);
     scope.push_constant("issuer", issuer);
-    scope.push_constant("issuer_unavailable", profile.is_err());
     let blocks = run(&engine, &mut scope, source)?;
     ensure!(blocks.len() <= 12, "DES script returned more than 12 blocks");
     blocks.into_iter().map(des_block).collect()
@@ -426,7 +474,7 @@ mod tests {
 
         seed_des_script(&config).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), custom);
-        let des = DesSource::read(Some(path)).evaluate("EXAMPLE", Ok(None)).unwrap();
+        let des = DesSource::read(Some(path)).evaluate("EXAMPLE", Ok(None), None).unwrap();
         assert!(matches!(des.sections.as_slice(), [DesBlock::Security]));
         std::fs::remove_dir_all(config).unwrap();
     }
@@ -451,6 +499,8 @@ mod tests {
                     net_income: None,
                     gross_profit: Some(80_000_000.0),
                     operating_income: Some(40_000_000.0),
+                    operating_cash_flow: Some(45_000_000.0),
+                    capital_expenditures: Some(5_000_000.0),
                     diluted_eps: Some(1.5),
                     sources: None,
                 },
@@ -462,6 +512,8 @@ mod tests {
                     net_income: Some(16_000_000.0),
                     gross_profit: None,
                     operating_income: None,
+                    operating_cash_flow: None,
+                    capital_expenditures: None,
                     diluted_eps: Some(1.0),
                     sources: None,
                 },
@@ -489,6 +541,8 @@ mod tests {
                 },
                 gross_profit: (end == "2026-09-30").then_some(84_000_000.0),
                 operating_income: (end == "2026-09-30").then_some(-6_000_000.0),
+                operating_cash_flow: (end == "2026-09-30").then_some(20_000_000.0),
+                capital_expenditures: (end == "2026-09-30").then_some(8_000_000.0),
                 diluted_eps: None,
                 sources: (end == "2026-09-30").then(|| {
                     Box::new(crate::rayforce_history::QuarterSources {
@@ -497,23 +551,21 @@ mod tests {
                         net_income_ytd_url: String::new(),
                         gross_profit_ytd_url: "https://www.sec.gov/Archives/edgar/data/1/q3.htm".into(),
                         operating_income_ytd_url: String::new(),
+                        operating_cash_flow_ytd_url: "https://www.sec.gov/Archives/edgar/data/1/q3.htm".into(),
+                        capital_expenditures_ytd_url: String::new(),
                     })
                 }),
-                    operating_cash_flow: Some(45_000_000.0),
-                    capital_expenditures: Some(5_000_000.0),
             })
             .collect(),
         };
         let profile = Ok(Some(profile));
-        let sections = describe(DEFAULT_DES, "EXAMPLE", &profile).unwrap();
+        let sections = describe(DEFAULT_DES, "EXAMPLE", &profile, None).unwrap();
         let [
             DesBlock::Security,
             DesBlock::Quote(_),
             DesBlock::PricePreview,
             DesBlock::Listing { .. },
             DesBlock::Section(issuer),
-                    operating_cash_flow: None,
-                    capital_expenditures: None,
             DesBlock::Section(annual),
             DesBlock::Section(quarterly),
             DesBlock::QuarterlySources,
@@ -538,11 +590,12 @@ mod tests {
                 ["Operating margin", "32.0%", "—"],
                 ["Net income", "—", "16"],
                 ["Net margin", "—", "16.0%"],
+                ["Operating cash flow", "45", "—"],
+                ["Capital expenditures", "5", "—"],
+                ["Free cash flow", "40", "—"],
                 ["Diluted EPS", "1.50", "1.00"]
             ]
         );
-                operating_cash_flow: (end == "2026-09-30").then_some(20_000_000.0),
-                capital_expenditures: (end == "2026-09-30").then_some(8_000_000.0),
         assert_eq!(quarterly.columns.len(), 9);
         assert_eq!(&quarterly.rows[0][..2], ["Revenue", "120 (Calculated)"]);
         assert_eq!(&quarterly.rows[1][..2], ["Revenue YoY", "20.0%"]);
@@ -551,11 +604,12 @@ mod tests {
         assert_eq!(&quarterly.rows[3][..2], ["Gross margin", "70.0% (Calculated)"]);
         assert_eq!(&quarterly.rows[5][..2], ["Operating margin", "-5.0% (Calculated)"]);
         assert_eq!(&quarterly.rows[7][..4], ["Net margin", "-10.0%", "—", "—"]);
-                        operating_cash_flow_ytd_url: "https://www.sec.gov/Archives/edgar/data/1/q3.htm".into(),
-                        capital_expenditures_ytd_url: String::new(),
+        assert_eq!(&quarterly.rows[8][..2], ["Operating cash flow", "20 (Calculated)"]);
+        assert_eq!(&quarterly.rows[9][..2], ["Capital expenditures", "8"]);
+        assert_eq!(&quarterly.rows[10][..3], ["Free cash flow", "12 (Calculated)", "—"]);
         assert!(quarterly.column_hints[1].contains("Prior year ended 2025-09-30"));
         let bad = r#"[#{ title: "Bad table", columns: ["A"], rows: [["A", "B"]] }]"#;
-        assert!(describe(bad, "EXAMPLE", &profile).is_err());
+        assert!(describe(bad, "EXAMPLE", &profile, None).is_err());
     }
 
     #[test]
@@ -568,17 +622,17 @@ mod tests {
                 []
             }
         "#;
-        let sections = describe(custom, "BTCUSD Curncy", &Ok(None)).unwrap();
+        let sections = describe(custom, "BTCUSD Curncy", &Ok(None), None).unwrap();
         let [DesBlock::PricePreview, DesBlock::Section(section), DesBlock::Quote(fields)] = sections.as_slice() else {
             panic!("unexpected custom DES layout: {sections:?}");
         };
         assert_eq!(section.title, "BTCUSD Curncy");
         assert_eq!(fields, &["snapshot", "price"]);
         let bad = r#"[#{ widget: "listing", title: "Listing", fields: [["unknown", "Label"]] }]"#;
-        assert!(describe(bad, "BTCUSD Curncy", &Ok(None)).is_err());
+        assert!(describe(bad, "BTCUSD Curncy", &Ok(None), None).is_err());
 
         let missing = Path::new("examples").join("missing-des-override.rhai");
-        let fallback = DesSource::read(Some(missing)).evaluate("EXAMPLE", Err("lookup failed".into())).unwrap();
+        let fallback = DesSource::read(Some(missing)).evaluate("EXAMPLE", Err("lookup failed".into()), None).unwrap();
         assert!(fallback.override_error.is_some());
         assert!(fallback.profile.is_err());
         assert!(matches!(
@@ -590,11 +644,67 @@ mod tests {
                 DesBlock::Listing { .. },
                 DesBlock::IssuerSources,
                 DesBlock::Functions
-                ["Operating cash flow", "45", "—"],
-                ["Capital expenditures", "5", "—"],
-                ["Free cash flow", "40", "—"],
             ]
         ));
+    }
+
+    #[test]
+    fn price_scripts_can_use_a_full_daily_window_without_issuer_data() {
+        let start = 1_700_000_000;
+        let daily = PricePreview {
+            bars: (0..365)
+                .map(|day| {
+                    let close = 100.0 + day as f64;
+                    tr_core::Bar::new(start + day * 86_400, close, close + 2.0, close - 2.0, close, 1000.0)
+                })
+                .collect(),
+            source: "Test source".into(),
+            covers_year: true,
+        };
+        let example = include_str!("../../examples/price-range.rhai");
+        let output = evaluate(example, "EXAMPLE", Err("issuer unavailable"), Some(&daily)).unwrap();
+        assert_eq!(output.metrics[0].label, "52 weeks high");
+        assert_eq!(output.metrics[0].value, Some(466.0));
+        assert_eq!(output.metrics[1].value, Some(98.0));
+        assert!((output.metrics[2].value.unwrap() - 364.0).abs() < 1e-10);
+        assert!(output.metrics[3].label.ends_with("Test source"));
+        assert_eq!(evaluate(example, "EXAMPLE", Ok(None), None).unwrap().metrics[0].value, None);
+
+        let summary = |source, symbol, bars: &PricePreview| {
+            let blocks = describe(source, symbol, &Ok(None), Some(bars)).unwrap();
+            let DesBlock::Section(stats) = &blocks[3] else { panic!("expected price statistics beside chart") };
+            (stats.title.clone(), stats.caption.clone())
+        };
+        let (title, text) = summary(DEFAULT_DES, "NVDA US Equity", &daily);
+        assert_eq!(title, "52-week statistics");
+        assert_eq!(text, "Low 98.00 · High 466.00 · Price return 364.0%");
+        let shorter = DEFAULT_DES.replace("let price_window_days = 364", "let price_window_days = 30");
+        let (title, text) = summary(&shorter, "NVDA US Equity", &daily);
+        assert_eq!(title, "30-day statistics");
+        assert_eq!(text, "Low 432.00 · High 466.00 · Price return 6.9%");
+
+        let yields = PricePreview {
+            bars: vec![
+                tr_core::Bar::new(start, 4.0, 4.1, 3.9, 4.0, 0.0),
+                tr_core::Bar::new(start + 86_400, 4.0, 4.3, 4.0, 4.25, 0.0),
+            ],
+            source: "Test source".into(),
+            covers_year: false,
+        };
+        let (title, text) = summary(DEFAULT_DES, "US10Y Govt", &yields);
+        assert_eq!(title, "Available-period statistics");
+        assert_eq!(text, "Low 3.900% · High 4.300% · Yield change 25.0 bps");
+
+        let des = r#"
+            fn layout(bars) {
+                let first = bars[0];
+                let last = bars[bars.len - 1];
+                [#{ title: first.date, lines: [last.date] }]
+            }
+            layout(daily)
+        "#;
+        let blocks = describe(des, "EXAMPLE", &Ok(None), Some(&daily)).unwrap();
+        assert!(matches!(blocks.as_slice(), [DesBlock::Section(section)] if section.title == "2023-11-14"));
     }
 
     #[test]
@@ -604,12 +714,11 @@ mod tests {
             period_end: "2025-12-31".into(),
             currency: "USD".into(),
             revenue,
-        assert_eq!(&quarterly.rows[8][..2], ["Operating cash flow", "20 (Calculated)"]);
-        assert_eq!(&quarterly.rows[9][..2], ["Capital expenditures", "8"]);
-        assert_eq!(&quarterly.rows[10][..3], ["Free cash flow", "12 (Calculated)", "—"]);
             net_income,
             gross_profit: None,
             operating_income: None,
+            operating_cash_flow: None,
+            capital_expenditures: None,
             diluted_eps,
             sources: None,
         };
@@ -625,10 +734,12 @@ mod tests {
             annual: vec![make_year(Some(125.0), Some(25.0), None), make_year(Some(100.0), Some(20.0), Some(1.0))],
             quarterly: Vec::new(),
         };
-        let output = evaluate(include_str!("../../examples/financial-trends.rhai"), "EXAMPLE", Some(&profile)).unwrap();
+        let output =
+            evaluate(include_str!("../../examples/financial-trends.rhai"), "EXAMPLE", Ok(Some(&profile)), None)
+                .unwrap();
         assert_eq!(output.metrics.iter().map(|m| m.value).collect::<Vec<_>>(), [Some(25.0), Some(20.0), None]);
-        assert!(evaluate("loop {}", "EXAMPLE", None).unwrap_err().to_string().contains("Too many operations"));
+        assert!(
+            evaluate("loop {}", "EXAMPLE", Ok(None), None).unwrap_err().to_string().contains("Too many operations")
+        );
     }
 }
-            operating_cash_flow: None,
-            capital_expenditures: None,

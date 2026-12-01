@@ -38,9 +38,11 @@ pub struct PricePreview {
     pub covers_year: bool,
 }
 
+pub type DailyPreview = Result<Arc<PricePreview>, String>;
+
 impl PricePreview {
     const WINDOW: i64 = 52 * 7 * 86_400;
-    const LIMIT: usize = 372;
+    pub const LIMIT: usize = 372;
 
     fn new(mut bars: Vec<Bar>, source: String) -> anyhow::Result<Self> {
         bars.retain(|bar| bar.close.is_finite() && bar.low.is_finite() && bar.high.is_finite());
@@ -122,10 +124,10 @@ pub enum Request {
         script: Option<PathBuf>,
         cached: Option<Arc<crate::script::DesSource>>,
         reload: bool,
+        preview: Option<DailyPreview>,
     },
     OpenScript { symbol: String, path: PathBuf },
     RunScript { pane: PaneId, symbol: String, source: String },
-    PricePreview { pane: PaneId, symbol: String },
     Latest {
         limit: usize,
     },
@@ -236,16 +238,12 @@ pub enum Response {
     },
     OpenScript { symbol: String, source: Result<(String, String), String> },
     RunScript { pane: PaneId, symbol: String, result: Result<crate::script::ScriptOutput, String> },
-    PricePreview {
-        pane: PaneId,
-        symbol: String,
-        result: Result<PricePreview, String>,
-    },
     Des {
         pane: PaneId,
         symbol: String,
         requested: Instant,
         reloaded: bool,
+        preview: DailyPreview,
         source: Option<Arc<crate::script::DesSource>>,
         result: Result<crate::script::DesPresentation, String>,
     },
@@ -323,6 +321,23 @@ impl Shared {
             return Ok((history.fetch(symbol, tf, end, limit).await?, "Rayforce front".into()));
         }
         self.provider.sourced_history(symbol, tf, end, limit).await
+    }
+
+    async fn daily_preview(&self, symbol: &str) -> DailyPreview {
+        self.chart_history(symbol, Timeframe::D1, None, PricePreview::LIMIT)
+            .await
+            .and_then(|(bars, source)| PricePreview::new(bars, source))
+            .map(Arc::new)
+            .map_err(|error| format!("{error:#}"))
+    }
+
+    async fn script_issuer(&self, symbol: &str) -> Result<Option<crate::rayforce_history::IssuerProfile>, String> {
+        match &self.rayforce {
+            Some(history) if tr_data::security(symbol).class == tr_core::AssetClass::Equity => {
+                history.issuer_profile(symbol).await.map_err(|error| format!("{error:#}"))
+            }
+            _ => Ok(None),
+        }
     }
 
     /// Quotes: the market keys the Rayforce front serves come from it, in one call, and the rest from
@@ -736,42 +751,32 @@ async fn handle(s: &Arc<Shared>, req: Request) {
             s.send(Response::OpenScript { symbol, source });
         }
         Request::RunScript { pane, symbol, source } => {
-            let profile = match &s.rayforce {
-                Some(history) => history.issuer_profile(&symbol).await,
-                None => Ok(None),
-            };
-            let result = match profile {
-                Ok(profile) => {
-                    let key = symbol.clone();
-                    rt::blocking(move || crate::script::evaluate(&source, &key, profile.as_ref()).map_err(|e| format!("{e:#}")))
-                        .await.unwrap_or_else(|| Err("Script evaluation failed".into()))
-                }
-                Err(error) => Err(format!("{error:#}")),
-            };
+            let (profile, daily) = tokio::join!(s.script_issuer(&symbol), s.daily_preview(&symbol));
+            let key = symbol.clone();
+            let result = rt::blocking(move || {
+                let profile = profile.as_ref().map(Option::as_ref).map_err(String::as_str);
+                crate::script::evaluate(&source, &key, profile, daily.as_deref().ok())
+                    .map_err(|error| format!("{error:#}"))
+            }).await.unwrap_or_else(|| Err("Script evaluation failed".into()));
             s.send(Response::RunScript { pane, symbol, result });
         }
-        Request::PricePreview { pane, symbol } => {
-            let result = s.chart_history(&symbol, Timeframe::D1, None, PricePreview::LIMIT).await
-                .and_then(|(bars, source)| PricePreview::new(bars, source))
-                .map_err(|error| format!("{error:#}"));
-            s.send(Response::PricePreview { pane, symbol, result });
-        }
-        Request::Des { pane, symbol, requested, script, cached, reload } => {
-            let profile = match &s.rayforce {
-                Some(history) if tr_data::security(&symbol).class == tr_core::AssetClass::Equity => {
-                    history.issuer_profile(&symbol).await.map_err(|error| format!("{error:#}"))
+        Request::Des { pane, symbol, requested, script, cached, reload, preview } => {
+            let (profile, preview) = tokio::join!(s.script_issuer(&symbol), async {
+                match preview {
+                    Some(preview) => preview,
+                    None => s.daily_preview(&symbol).await,
                 }
-                _ => Ok(None),
-            };
+            });
             let key = symbol.clone();
+            let daily = preview.as_ref().ok().cloned();
             let (source, result) = rt::blocking(move || {
                 let source = cached.filter(|_| !reload).unwrap_or_else(|| Arc::new(crate::script::DesSource::read(script)));
-                let result = source.evaluate(&key, profile).map_err(|error| format!("{error:#}"));
+                let result = source.evaluate(&key, profile, daily.as_deref()).map_err(|error| format!("{error:#}"));
                 (Some(source), result)
             })
             .await
             .unwrap_or_else(|| (None, Err("DES evaluation failed".into())));
-            s.send(Response::Des { pane, symbol, requested, reloaded: reload, source, result });
+            s.send(Response::Des { pane, symbol, requested, reloaded: reload, preview, source, result });
         }
         Request::Quotes(symbols) => match s.quotes(&symbols).await {
             Ok(quotes) => s.send(Response::Quotes { asked: symbols, quotes }),
