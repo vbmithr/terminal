@@ -360,8 +360,7 @@ impl Shared {
                         if let Some(failed) = &quoted.failed {
                             self.send(Response::Status(format!("front quotes: {failed}")));
                         }
-                        // A stock the front holds no quote for (the quotes service is away, does not hold the
-                        // symbol, or it has not traded) still has a provider; a yield has none.
+                        // Only listings whose route permits provider fallback can fill missing front quotes.
                         for symbol in &fronts {
                             if !quoted.quotes.iter().any(|q| &q.symbol == symbol) && history.quote_has_fallback(symbol).await {
                                 rest.push(symbol.clone());
@@ -371,7 +370,6 @@ impl Shared {
                     }
                     Err(e) => {
                         self.send(Response::Status(format!("front quotes: {e:#}")));
-                        // The front being away costs a stock's quote nothing: its provider answers.
                         for symbol in &fronts {
                             if history.quote_has_fallback(symbol).await {
                                 rest.push(symbol.clone());

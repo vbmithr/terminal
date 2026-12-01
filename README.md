@@ -90,7 +90,7 @@ gets the native title bar with traffic lights, window vibrancy behind the sideba
   | Crypto | Binance public REST (`data-api.binance.vision`, then `api.binance.com`), Coinbase Exchange fallback | Binance 24h ticker |
   | US Treasuries | The Rayforce front (Treasury.gov's daily par yields, loaded server-side by dm's `ust` loader); Yahoo `^IRX/^FVX/^TNX/^TYX` intraday | The front (last two closes) |
   | FX, indices, futures | Yahoo Finance (`EURUSD=X`, `^GSPC`, `CL=F`) | Yahoo spark (batched) |
-  | Stocks, ETFs | Yahoo | Yahoo spark |
+  | Stocks, ETFs | Rayforce where listed, Yahoo otherwise | Front-routed EQ listings use the front. Other listings can use Yahoo spark. |
 
   These sources are polled, not streamed: live ticks will arrive over IPC from the Rayforce service.
 

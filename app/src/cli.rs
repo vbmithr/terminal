@@ -547,10 +547,8 @@ async fn history(args: &[String]) -> Result<String> {
 }
 
 /// The quotes of `keys`: the ones the Rayforce front serves from it, the rest from the provider
-/// (no sample fallback), as the watchlist asks. Each answer says its source. A stock the front cannot
-/// quote (it is away, does not hold the symbol, or has no trade) falls back to the provider, as in the
-/// app, and the front's failure is said first; a Treasury yield has no provider, so it says that no source
-/// answered.
+/// (no sample fallback), as the watchlist asks. Each answer says its source, and the front's
+/// failure is reported first. Front-routed EQ and Treasury quotes stay with the front.
 async fn quotes(args: &[String]) -> Result<String> {
     if args.is_empty() {
         return Err(Usage("quotes needs market keys".into()).into());
@@ -568,9 +566,7 @@ async fn quotes(args: &[String]) -> Result<String> {
     Ok(out)
 }
 
-/// The quotes the front serves, the keys that go to the provider (those it does not serve, and the stocks it
-/// could not quote), its address, and what it said when it failed; nothing served when no front is
-/// configured, or when the build has no client.
+/// The front quotes, keys eligible for the built-in provider, front address, and any front error.
 async fn front_quotes(keys: &[String]) -> Result<(Vec<Quote>, Vec<String>, String, Option<String>)> {
     let Some(history) = crate::rayforce_history::History::configured()? else {
         return Ok((Vec::new(), keys.to_vec(), String::new(), None));

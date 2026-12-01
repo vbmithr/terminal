@@ -423,11 +423,10 @@ impl History {
         served.kinds.get(key).is_some_and(|kind| kind == "yield") || served.live.contains(key)
     }
 
-    /// Whether the quote of `key` has a provider to fall back on when the front cannot give it: a stock's has, a
-    /// yield's has none (the providers have no Treasury source).
+    /// Whether a front-routed quote may fall back to a built-in provider.
     pub async fn quote_has_fallback(&self, key: &str) -> bool {
         let Some(served) = self.served().await else { return false };
-        served.live.contains(key)
+        served.live.contains(key) && served.listing(key).is_some_and(|listing| listing.venue != "EQ")
     }
 
     /// The newest `limit` closes of each listing at `tf`, in the order asked, in one call.
@@ -2113,10 +2112,9 @@ mod tests {
         assert_eq!(decode_live(&table(&[], vec![], vec![], vec![]), &refs).expect("empty").len(), 0);
     }
 
-    /// An ETF's and a stock's quote is the front's, live, and has a provider to fall back on; a yield's is the
-    /// front's too (its last close) and has none; the rest's is the provider's.
+    /// Front-routed EQ and Treasury quotes stay with the front.
     #[tokio::test]
-    async fn a_stock_and_an_etf_are_quoted_live_by_the_front_and_have_a_fallback() {
+    async fn equity_venue_quotes_do_not_fall_back_to_the_provider() {
         let table = Value::table(qualified(&[
             qk("EQ/AAPL", "EQ", "AAPL", "equity", "US Equity", "Apple Inc", "Stocks"),
             qk("EQ/SPY", "EQ", "SPY", "etf", "US Equity", "SPDR S&P 500 ETF Trust", "Etfs"),
@@ -2130,8 +2128,8 @@ mod tests {
             assert!(history.quotes_from_front(key).await, "the quote of {key} is the front's");
         }
         assert!(!history.quotes_from_front("SPX Index").await);
-        assert!(history.quote_has_fallback("AAPL US Equity").await);
-        assert!(history.quote_has_fallback("SPY US Equity").await);
+        assert!(!history.quote_has_fallback("AAPL US Equity").await);
+        assert!(!history.quote_has_fallback("SPY US Equity").await);
         assert!(!history.quote_has_fallback("US10Y Govt").await, "the providers have no Treasury source");
         server.join().expect("server");
     }
