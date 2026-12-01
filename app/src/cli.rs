@@ -256,6 +256,8 @@ fn issuer_report(key: &str, front: &str, profile: &crate::rayforce_history::Issu
             let sources = period.sources.as_deref();
             for (label, value, ytd_url) in [
                 ("revenue", period.revenue, sources.map(|s| s.revenue_ytd_url.as_str())),
+                ("gross_profit", period.gross_profit, sources.map(|s| s.gross_profit_ytd_url.as_str())),
+                ("operating_income", period.operating_income, sources.map(|s| s.operating_income_ytd_url.as_str())),
                 ("net_income", period.net_income, sources.map(|s| s.net_income_ytd_url.as_str())),
                 ("diluted_eps", period.diluted_eps, None),
             ] {

@@ -229,7 +229,12 @@ fn des_sources(ui: &mut Ui, profile: &IssuerProfile) {
 fn des_quarterly_sources(ui: &mut Ui, profile: &IssuerProfile) {
     for period in &profile.quarterly {
         let Some(sources) = &period.sources else { continue };
-        for (metric, ytd_url) in [("Revenue", &sources.revenue_ytd_url), ("Net income", &sources.net_income_ytd_url)] {
+        for (metric, ytd_url) in [
+            ("Revenue", &sources.revenue_ytd_url),
+            ("Gross profit", &sources.gross_profit_ytd_url),
+            ("Operating income", &sources.operating_income_ytd_url),
+            ("Net income", &sources.net_income_ytd_url),
+        ] {
             if ytd_url.is_empty() {
                 continue;
             }

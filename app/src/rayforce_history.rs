@@ -289,6 +289,8 @@ pub struct FinancialPeriod {
     pub currency: String,
     pub revenue: Option<f64>,
     pub net_income: Option<f64>,
+    pub gross_profit: Option<f64>,
+    pub operating_income: Option<f64>,
     pub diluted_eps: Option<f64>,
     pub sources: Option<Box<QuarterSources>>,
 }
@@ -298,6 +300,8 @@ pub struct QuarterSources {
     pub filing_url: String,
     pub revenue_ytd_url: String,
     pub net_income_ytd_url: String,
+    pub gross_profit_ytd_url: String,
+    pub operating_income_ytd_url: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -910,6 +914,8 @@ fn decode_financial_periods(value: Option<&Value>) -> anyhow::Result<Vec<Financi
     let revenue = optional_floats(table, "revenue", rows)?;
     let net_income = optional_floats(table, "net_income", rows)?;
     let diluted_eps = optional_floats(table, "diluted_eps", rows)?;
+    let gross_profit = optional_floats(table, "gross_profit", rows)?;
+    let operating_income = optional_floats(table, "operating_income", rows)?;
     let urls = |name| -> anyhow::Result<Vec<String>> {
         let Some(values) = table.column(name)? else { return Ok(vec![String::new(); rows]) };
         let mut values = texts(values, name)?;
@@ -924,17 +930,23 @@ fn decode_financial_periods(value: Option<&Value>) -> anyhow::Result<Vec<Financi
     let filing_urls = urls("filing_url")?;
     let revenue_urls = urls("revenue_ytd_url")?;
     let net_income_urls = urls("net_income_ytd_url")?;
+    let gross_profit_urls = urls("gross_profit_ytd_url")?;
+    let operating_income_urls = urls("operating_income_ytd_url")?;
     let mut periods: Vec<_> = (0..rows).map(|i| FinancialPeriod {
         period_start: starts[i].clone(),
         period_end: ends[i].clone(),
         currency: currencies[i].clone(),
         revenue: revenue[i],
         net_income: net_income[i],
+        gross_profit: gross_profit[i],
+        operating_income: operating_income[i],
         diluted_eps: diluted_eps[i],
         sources: (!filing_urls[i].is_empty()).then(|| Box::new(QuarterSources {
             filing_url: filing_urls[i].clone(),
             revenue_ytd_url: revenue_urls[i].clone(),
             net_income_ytd_url: net_income_urls[i].clone(),
+            gross_profit_ytd_url: gross_profit_urls[i].clone(),
+            operating_income_ytd_url: operating_income_urls[i].clone(),
         })),
     }).collect();
     periods.sort_unstable_by(|a, b| b.period_end.cmp(&a.period_end));

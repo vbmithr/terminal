@@ -91,7 +91,7 @@ fn engine() -> Engine {
         .set_max_string_size(4_096)
         .set_max_array_size(128)
         // Rhai counts nested map entries when scripts pass financial arrays to helpers.
-        .set_max_map_size(128)
+        .set_max_map_size(192)
         .on_print(|_| {})
         .on_debug(|_, _, _| {});
 
@@ -110,6 +110,8 @@ fn period_map(period: &FinancialPeriod) -> Map {
         ("currency".into(), Dynamic::from(period.currency.clone())),
         ("revenue".into(), number(period.revenue)),
         ("net_income".into(), number(period.net_income)),
+        ("gross_profit".into(), number(period.gross_profit)),
+        ("operating_income".into(), number(period.operating_income)),
         ("diluted_eps".into(), number(period.diluted_eps)),
     ])
 }
@@ -153,6 +155,14 @@ fn panel_scope(symbol: &str, profile: Option<&IssuerProfile>) -> Scope<'static> 
                 fields.insert(
                     "net_income_calculated".into(),
                     Dynamic::from_bool(period.sources.as_ref().is_some_and(|s| !s.net_income_ytd_url.is_empty())),
+                );
+                fields.insert(
+                    "gross_profit_calculated".into(),
+                    Dynamic::from_bool(period.sources.as_ref().is_some_and(|s| !s.gross_profit_ytd_url.is_empty())),
+                );
+                fields.insert(
+                    "operating_income_calculated".into(),
+                    Dynamic::from_bool(period.sources.as_ref().is_some_and(|s| !s.operating_income_ytd_url.is_empty())),
                 );
                 Dynamic::from_map(fields)
             })
@@ -424,6 +434,8 @@ mod tests {
                     currency: "USD".into(),
                     revenue: Some(125_000_000.0),
                     net_income: None,
+                    gross_profit: Some(80_000_000.0),
+                    operating_income: Some(40_000_000.0),
                     diluted_eps: Some(1.5),
                     sources: None,
                 },
@@ -433,6 +445,8 @@ mod tests {
                     currency: "USD".into(),
                     revenue: Some(100_000_000.0),
                     net_income: Some(16_000_000.0),
+                    gross_profit: None,
+                    operating_income: None,
                     diluted_eps: Some(1.0),
                     sources: None,
                 },
@@ -440,7 +454,7 @@ mod tests {
             quarterly: [
                 ("2026-07-01", "2026-09-30", 120_000_000.0),
                 ("2026-04-01", "2026-06-30", 100_000_000.0),
-                ("2026-01-01", "2026-03-31", 100_000_000.0),
+                ("2026-01-01", "2026-03-31", 0.0),
                 ("2025-10-01", "2025-12-31", 100_000_000.0),
                 ("2025-07-01", "2025-09-30", 100_000_000.0),
                 ("2025-04-01", "2025-06-30", 100_000_000.0),
@@ -453,13 +467,21 @@ mod tests {
                 period_end: end.into(),
                 currency: "USD".into(),
                 revenue: Some(revenue),
-                net_income: None,
+                net_income: match end {
+                    "2026-09-30" => Some(-12_000_000.0),
+                    "2026-03-31" => Some(1_000_000.0),
+                    _ => None,
+                },
+                gross_profit: (end == "2026-09-30").then_some(84_000_000.0),
+                operating_income: (end == "2026-09-30").then_some(-6_000_000.0),
                 diluted_eps: None,
                 sources: (end == "2026-09-30").then(|| {
                     Box::new(crate::rayforce_history::QuarterSources {
                         filing_url: "https://www.sec.gov/Archives/edgar/data/1/annual.htm".into(),
                         revenue_ytd_url: "https://www.sec.gov/Archives/edgar/data/1/q3.htm".into(),
                         net_income_ytd_url: String::new(),
+                        gross_profit_ytd_url: "https://www.sec.gov/Archives/edgar/data/1/q3.htm".into(),
+                        operating_income_ytd_url: String::new(),
                     })
                 }),
             })
@@ -489,12 +511,25 @@ mod tests {
         assert_eq!(annual.columns, ["Fiscal year ended", "2025-12-31", "2024-12-31"]);
         assert_eq!(
             annual.rows,
-            [["Revenue", "125", "100"], ["Net income", "—", "16"], ["Diluted EPS", "1.50", "1.00"]]
+            [
+                ["Revenue", "125", "100"],
+                ["Gross profit", "80", "—"],
+                ["Gross margin", "64.0%", "—"],
+                ["Operating income", "40", "—"],
+                ["Operating margin", "32.0%", "—"],
+                ["Net income", "—", "16"],
+                ["Net margin", "—", "16.0%"],
+                ["Diluted EPS", "1.50", "1.00"]
+            ]
         );
         assert_eq!(quarterly.columns.len(), 9);
         assert_eq!(&quarterly.rows[0][..2], ["Revenue", "120 (Calculated)"]);
         assert_eq!(&quarterly.rows[1][..2], ["Revenue YoY", "20.0%"]);
         assert_eq!(quarterly.rows[1][5], "—");
+        assert_eq!(&quarterly.rows[2][..2], ["Gross profit", "84 (Calculated)"]);
+        assert_eq!(&quarterly.rows[3][..2], ["Gross margin", "70.0% (Calculated)"]);
+        assert_eq!(&quarterly.rows[5][..2], ["Operating margin", "-5.0% (Calculated)"]);
+        assert_eq!(&quarterly.rows[7][..4], ["Net margin", "-10.0%", "—", "—"]);
         assert!(quarterly.column_hints[1].contains("Prior year ended 2025-09-30"));
         let bad = r#"[#{ title: "Bad table", columns: ["A"], rows: [["A", "B"]] }]"#;
         assert!(describe(bad, "EXAMPLE", &profile).is_err());
@@ -544,6 +579,8 @@ mod tests {
             currency: "USD".into(),
             revenue,
             net_income,
+            gross_profit: None,
+            operating_income: None,
             diluted_eps,
             sources: None,
         };

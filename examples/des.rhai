@@ -56,11 +56,26 @@ fn period_hint(period, show_yoy) {
     hint
 }
 
+fn margin_percent(revenue, income, calculated) {
+    if revenue == () || income == () || revenue <= 0.0 {
+        return "—";
+    }
+    let percent = (income / revenue) * 100.0;
+    let text = decimal(percent, 1) + "%";
+    if calculated { text += " (Calculated)"; }
+    text
+}
+
 fn financial_section(title, date_label, periods, filing, show_yoy) {
     let columns = [date_label];
     let column_hints = [""];
     let revenue = ["Revenue"];
+    let gross = ["Gross profit"];
+    let gross_margin = ["Gross margin"];
+    let operating = ["Operating income"];
+    let operating_margin = ["Operating margin"];
     let income = ["Net income"];
+    let margin = ["Net margin"];
     let eps = ["Diluted EPS"];
     let yoy = ["Revenue YoY"];
     let currency = periods[0].currency;
@@ -76,8 +91,20 @@ fn financial_section(title, date_label, periods, filing, show_yoy) {
         columns.push(heading);
         let revenue_calculated = show_yoy && period.revenue_calculated;
         let income_calculated = show_yoy && period.net_income_calculated;
+        let gross_calculated = show_yoy && period.gross_profit_calculated;
+        let operating_calculated = show_yoy && period.operating_income_calculated;
         revenue.push(millions(period.revenue, revenue_calculated));
+        gross.push(millions(period.gross_profit, gross_calculated));
+        operating.push(millions(period.operating_income, operating_calculated));
+        let gross_ratio_calculated = gross_calculated || revenue_calculated;
+        let operating_ratio_calculated = operating_calculated || revenue_calculated;
+        let gross_value = margin_percent(period.revenue, period.gross_profit, gross_ratio_calculated);
+        let operating_value = margin_percent(period.revenue, period.operating_income, operating_ratio_calculated);
+        gross_margin.push(gross_value);
+        operating_margin.push(operating_value);
         income.push(millions(period.net_income, income_calculated));
+        let margin_value = margin_percent(period.revenue, period.net_income, false);
+        margin.push(margin_value);
         eps.push(decimal(period.diluted_eps, 2));
         if show_yoy {
             let change = quarter_yoy(period);
@@ -86,12 +113,13 @@ fn financial_section(title, date_label, periods, filing, show_yoy) {
         column_hints.push(period_hint(period, show_yoy));
     }
     let caption = if mixed { "Currency as shown" } else { currency };
-    caption += " millions, except per-share figures";
-    if show_yoy { caption += " and percentages"; }
+    caption += " millions, except per-share figures and percentages";
     if filing != "" {
         caption = filing + " · " + caption;
     }
-    let rows = if show_yoy { [revenue, yoy, income, eps] } else { [revenue, income, eps] };
+    let rows = [revenue];
+    if show_yoy { rows.push(yoy); }
+    rows += [gross, gross_margin, operating, operating_margin, income, margin, eps];
     #{
         title: title,
         caption: caption,
