@@ -7,7 +7,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use rhai::{Array, Dynamic, Engine, ImmutableString, Map, Scope};
+use rhai::{Array, Dynamic, Engine, EvalAltResult, ImmutableString, Map, Position, Scope};
 
 use crate::rayforce_history::{FinancialPeriod, IssuerProfile};
 use crate::worker::PricePreview;
@@ -88,6 +88,49 @@ pub fn evaluate(
     Ok(ScriptOutput { metrics, fiscal_years: periods.iter().map(|p| p.period_end.clone()).collect() })
 }
 
+const STAT_SAMPLE_LIMIT: usize = PricePreview::LIMIT;
+
+fn stat_error(message: impl Into<String>) -> Box<EvalAltResult> {
+    EvalAltResult::ErrorArithmetic(message.into(), Position::NONE).into()
+}
+
+fn validate_sample(sample: &Array, minimum: usize) -> Result<(), Box<EvalAltResult>> {
+    if !(minimum..=STAT_SAMPLE_LIMIT).contains(&sample.len()) {
+        return Err(stat_error(format!("expected {minimum}–{STAT_SAMPLE_LIMIT} observations")));
+    }
+    if sample.iter().any(|value| !value.is_int() && !value.as_float().is_ok_and(f64::is_finite)) {
+        return Err(stat_error("observations must be finite numbers"));
+    }
+    Ok(())
+}
+
+fn sample_std(mut sample: Array) -> Result<f64, Box<EvalAltResult>> {
+    validate_sample(&sample, 2)?;
+    let value = rhai_sci::stats::std(&mut sample)?
+        .as_float()
+        .map_err(|_| stat_error("standard deviation did not return a number"))?;
+    if !value.is_finite() {
+        return Err(stat_error("standard deviation is outside the numeric range"));
+    }
+    Ok(value)
+}
+
+fn percentile(mut sample: Array, percentile: Dynamic) -> Result<f64, Box<EvalAltResult>> {
+    validate_sample(&sample, 1)?;
+    let p = percentile
+        .as_float()
+        .or_else(|_| percentile.as_int().map(|n| n as f64))
+        .map_err(|_| stat_error("percentile must be a number from 0 to 100"))?;
+    if !(0.0..=100.0).contains(&p) {
+        return Err(stat_error("percentile must be a number from 0 to 100"));
+    }
+    let value = rhai_sci::stats::prctile(&mut sample, Dynamic::from_float(p))?;
+    if !value.is_finite() {
+        return Err(stat_error("percentile is outside the numeric range"));
+    }
+    Ok(value)
+}
+
 fn engine() -> Engine {
     let mut engine = Engine::new();
     engine
@@ -99,7 +142,9 @@ fn engine() -> Engine {
         // Rhai counts nested entries when a script passes the full daily input to a helper.
         .set_max_map_size(4_096)
         .on_print(|_| {})
-        .on_debug(|_, _, _| {});
+        .on_debug(|_, _, _| {})
+        .register_fn("std", sample_std)
+        .register_fn("prctile", percentile);
 
     engine
 }
@@ -649,6 +694,29 @@ mod tests {
     }
 
     #[test]
+    fn scientific_statistics_validate_numeric_inputs() {
+        let source = r#"[
+            #{ label: "Standard deviation", value: std([1, 2.0, 3]) },
+            #{ label: "Percentile", value: prctile([20.0, 0, 10.0], 25) }
+        ]"#;
+        let output = evaluate(source, "EXAMPLE", Ok(None), None).unwrap();
+        assert_eq!(output.metrics[0].value, Some(1.0));
+        assert_eq!(output.metrics[1].value, Some(5.0));
+        assert!(sample_std(vec![Dynamic::from_int(1)]).is_err());
+        assert!(sample_std(vec![Dynamic::from_float(f64::NAN), Dynamic::from_int(1)]).is_err());
+        assert!(percentile(vec![Dynamic::from_int(1); STAT_SAMPLE_LIMIT + 1], Dynamic::from_int(5)).is_err());
+        assert!(percentile(vec![Dynamic::from_int(1)], Dynamic::from_int(101)).is_err());
+        let source = r#"
+            let deviation = std([1, 2, 3]);
+            let p = prctile([0, 10, 20], 25);
+            [#{ title: deviation.to_string(), caption: p.to_string() }]
+        "#;
+        let blocks = describe(source, "EXAMPLE", &Ok(None), None).unwrap();
+        assert!(matches!(blocks.as_slice(), [DesBlock::Section(section)] if
+            section.title == "1.0" && section.caption == "5.0"));
+    }
+
+    #[test]
     fn price_scripts_can_use_a_full_daily_window_without_issuer_data() {
         let start = 1_700_000_000;
         let daily = PricePreview {
@@ -670,6 +738,12 @@ mod tests {
         assert!(output.metrics[3].label.ends_with("Test source"));
         assert_eq!(evaluate(example, "EXAMPLE", Ok(None), None).unwrap().metrics[0].value, None);
 
+        let distribution = include_str!("../../examples/return-distribution.rhai");
+        let output = evaluate(distribution, "NVDA US Equity", Ok(None), Some(&daily)).unwrap();
+        let metrics: Vec<_> = output.metrics.iter().map(|metric| metric.value.unwrap()).collect();
+        assert_eq!(metrics.len(), 4);
+        assert!(metrics[0] > 0.0 && metrics[1] < metrics[2] && metrics[2] < metrics[3]);
+
         let summary = |source, symbol, bars: &PricePreview| {
             let blocks = describe(source, symbol, &Ok(None), Some(bars)).unwrap();
             let DesBlock::Section(stats) = &blocks[3] else { panic!("expected price statistics beside chart") };
@@ -677,11 +751,19 @@ mod tests {
         };
         let (title, text) = summary(DEFAULT_DES, "NVDA US Equity", &daily);
         assert_eq!(title, "52-week statistics");
-        assert_eq!(text, "Low 98.00 · High 466.00 · Price return 364.0%");
+        assert_eq!(text, "Low 98.00 · High 466.00 · Price return 364.0% · Annualized volatility (30 sessions) 0.07%");
         let shorter = DEFAULT_DES.replace("let price_window_days = 364", "let price_window_days = 30");
         let (title, text) = summary(&shorter, "NVDA US Equity", &daily);
         assert_eq!(title, "30-day statistics");
-        assert_eq!(text, "Low 432.00 · High 466.00 · Price return 6.9%");
+        assert_eq!(text, "Low 432.00 · High 466.00 · Price return 6.9% · Annualized volatility (30 sessions) 0.07%");
+
+        let (_, text) = summary(DEFAULT_DES, "BTCUSD Curncy", &daily);
+        assert!(text.ends_with("Annualized volatility (30 sessions) 0.08%"));
+
+        let partial =
+            PricePreview { bars: daily.bars[..30].to_vec(), source: daily.source.clone(), covers_year: false };
+        let (_, text) = summary(DEFAULT_DES, "NVDA US Equity", &partial);
+        assert!(!text.contains("volatility"));
 
         let yields = PricePreview {
             bars: vec![

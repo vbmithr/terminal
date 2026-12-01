@@ -3537,6 +3537,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "rhai-sci"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "527eba4df6ea8e2affa32a42b3c22e540103c4fd297cb643e410d76d2a472280"
+dependencies = [
+ "rhai",
+ "serde",
+ "serde_json",
+ "smartstring",
+]
+
+[[package]]
 name = "rhai_codegen"
 version = "3.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4219,6 +4231,7 @@ dependencies = [
  "raw-window-handle",
  "rayforce-rs-ipc",
  "rhai",
+ "rhai-sci",
  "serde",
  "serde_json",
  "shlex",

@@ -26,6 +26,7 @@ tr-macos.workspace = true
 tokio.workspace = true
 tracing-subscriber.workspace = true
 rhai = { version = "1.27.0", default-features = false, features = ["std", "no_module"] }
+rhai-sci = { version = "0.4.0", default-features = false }
 shlex = "2.0.1"
 notify = "6.1.1"
 

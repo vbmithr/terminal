@@ -1,5 +1,19 @@
 // The bundled DES layout. Reorder or remove blocks to customize it.
-fn price_statistics(bars, days, is_yield) {
+fn daily_volatility(bars, sessions) {
+    if bars.len <= sessions { return (); }
+    let returns = [];
+    let start = bars.len - sessions;
+    for i in start..bars.len {
+        let before = bars[i - 1].close;
+        let after = bars[i].close;
+        if before <= 0.0 || after <= 0.0 { return (); }
+        returns.push((after / before - 1.0) * 100.0);
+    }
+    std(returns)
+}
+
+fn price_statistics(bars, days, security_class) {
+    let is_yield = security_class == "Govt";
     if bars.len < 2 { return (); }
     let last = bars[bars.len - 1];
     let cutoff = last.ts - days * 86400;
@@ -32,6 +46,15 @@ fn price_statistics(bars, days, is_yield) {
         change = "Price return " + decimal(percent, 1) + "%";
     }
     let summary = "Low " + low_text + " · High " + high_text + " · " + change;
+    if !is_yield {
+        let volatility = daily_volatility(bars, 30);
+        if volatility != () {
+            let every_day = security_class == "Crypto" || security_class == "Perp" || security_class == "Perpetual";
+            let sessions_per_year = if every_day { 365.0 } else { 252.0 };
+            let annualized = volatility * sqrt(sessions_per_year);
+            summary += " · Annualized volatility (30 sessions) " + decimal(annualized, 2) + "%";
+        }
+    }
     #{ title: title, caption: summary }
 }
 
@@ -42,7 +65,7 @@ let sections = [
     #{ widget: "quote", fields: ["price", "snapshot", "details"] },
     #{ widget: "price_preview" }
 ];
-let stats = price_statistics(daily, price_window_days, asset_class == "Govt");
+let stats = price_statistics(daily, price_window_days, asset_class);
 if stats != () { sections.push(stats); }
 sections.push(#{
     widget: "listing",

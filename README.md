@@ -322,6 +322,16 @@ Run `NVDA SCRIPT examples/price-range.rhai` to see a
 [scripted high, low, and price return](examples/price-range.rhai). The example labels short
 histories by their available dates.
 
+SCRIPT and DES expose two numerical functions from `rhai-sci`: `std(values)` gives sample
+standard deviation and `prctile(values, p)` gives a linearly interpolated percentile on a
+0–100 scale. They take up to 372 finite numbers. Standard deviation needs at least two
+observations and a percentile needs at least one.
+
+Run `NVDA SCRIPT examples/return-distribution.rhai` to see
+[realized volatility and daily return percentiles](examples/return-distribution.rhai).
+The example annualizes volatility with 252 trading sessions and uses close-to-close price
+returns.
+
 Saved layouts embed the script text. Run `SCRIPT` with the file again after editing it to open
 the revised script.
 
@@ -370,10 +380,12 @@ The script receives `symbol`, `asset_class` (for example `"Equity"` or `"Future"
 and both arrays are empty. `issuer_unavailable` is true if the profile lookup failed.
 
 Beside the price preview, DES computes the high, low, and close-to-close price return from
-`daily` in Rhai. For Treasury yields it shows the change in basis points. The default window
-is 52 weeks, or the available period when history is shorter. Edit `price_window_days` or the
-`price_statistics` function in `des.rhai` to change it. `price_text(value)` formats a price
-using the security's display precision.
+`daily` in Rhai. The default window is 52 weeks, or the available period when history is
+shorter. DES annualizes the sample standard deviation of the last 30 daily percentage returns
+using 365 sessions for crypto and perpetuals or 252 for other price series. Volatility requires
+31 positive closes. For Treasury yields, DES shows the yield change in basis points. Edit
+`price_window_days` or `price_statistics` in `des.rhai` to customize the summary.
+`price_text(value)` formats a price using the security's display precision.
 
 The bundled layout shows **Quarterly financials** when the front has reported fiscal-quarter
 data, with revenue growth for quarters that have a comparable prior-year period. When the
