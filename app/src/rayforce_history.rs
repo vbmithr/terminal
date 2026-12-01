@@ -283,13 +283,21 @@ pub fn curves_of(series: &[(String, f64, Closes)]) -> Option<YieldCurves> {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct AnnualFinancials {
+pub struct FinancialPeriod {
     pub period_start: String,
     pub period_end: String,
     pub currency: String,
     pub revenue: Option<f64>,
     pub net_income: Option<f64>,
     pub diluted_eps: Option<f64>,
+    pub sources: Option<Box<QuarterSources>>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct QuarterSources {
+    pub filing_url: String,
+    pub revenue_ytd_url: String,
+    pub net_income_ytd_url: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -302,7 +310,8 @@ pub struct IssuerProfile {
     pub filing_url: String,
     pub filing_date: String,
     pub refreshed_at: String,
-    pub annual: Vec<AnnualFinancials>,
+    pub annual: Vec<FinancialPeriod>,
+    pub quarterly: Vec<FinancialPeriod>,
 }
 
 impl IssuerProfile {
@@ -884,11 +893,12 @@ fn decode_issuer_profile(response: &Value) -> anyhow::Result<Option<IssuerProfil
         filing_url: field("filing_url")?,
         filing_date: field("filing_date")?,
         refreshed_at: field("refreshed_at")?,
-        annual: decode_annual_financials(dict_get(response, "annual").ok())?,
+        annual: decode_financial_periods(dict_get(response, "annual").ok()).context("annual financials")?,
+        quarterly: decode_financial_periods(dict_get(response, "quarterly").ok()).context("quarterly financials")?,
     }))
 }
 
-fn decode_annual_financials(value: Option<&Value>) -> anyhow::Result<Vec<AnnualFinancials>> {
+fn decode_financial_periods(value: Option<&Value>) -> anyhow::Result<Vec<FinancialPeriod>> {
     let Some(table) = value.filter(|value| !matches!(value, Value::Null)) else {
         return Ok(Vec::new());
     };
@@ -896,20 +906,39 @@ fn decode_annual_financials(value: Option<&Value>) -> anyhow::Result<Vec<AnnualF
     let rows = ends.len();
     let starts = texts(column(table, "period_start")?, "period_start")?;
     let currencies = texts(column(table, "currency")?, "currency")?;
-    anyhow::ensure!(starts.len() == rows && currencies.len() == rows, "annual financials columns differ in length");
+    anyhow::ensure!(starts.len() == rows && currencies.len() == rows, "financial period columns differ in length");
     let revenue = optional_floats(table, "revenue", rows)?;
     let net_income = optional_floats(table, "net_income", rows)?;
     let diluted_eps = optional_floats(table, "diluted_eps", rows)?;
-    let mut annual: Vec<_> = (0..rows).map(|i| AnnualFinancials {
+    let urls = |name| -> anyhow::Result<Vec<String>> {
+        let Some(values) = table.column(name)? else { return Ok(vec![String::new(); rows]) };
+        let mut values = texts(values, name)?;
+        anyhow::ensure!(values.len() == rows, "{name} column differs in length");
+        for value in &mut values {
+            if !value.starts_with("https://www.sec.gov/Archives/edgar/data/") {
+                value.clear();
+            }
+        }
+        Ok(values)
+    };
+    let filing_urls = urls("filing_url")?;
+    let revenue_urls = urls("revenue_ytd_url")?;
+    let net_income_urls = urls("net_income_ytd_url")?;
+    let mut periods: Vec<_> = (0..rows).map(|i| FinancialPeriod {
         period_start: starts[i].clone(),
         period_end: ends[i].clone(),
         currency: currencies[i].clone(),
         revenue: revenue[i],
         net_income: net_income[i],
         diluted_eps: diluted_eps[i],
+        sources: (!filing_urls[i].is_empty()).then(|| Box::new(QuarterSources {
+            filing_url: filing_urls[i].clone(),
+            revenue_ytd_url: revenue_urls[i].clone(),
+            net_income_ytd_url: net_income_urls[i].clone(),
+        })),
     }).collect();
-    annual.sort_unstable_by(|a, b| b.period_end.cmp(&a.period_end));
-    Ok(annual)
+    periods.sort_unstable_by(|a, b| b.period_end.cmp(&a.period_end));
+    Ok(periods)
 }
 
 /// `front_describe`.
@@ -1388,6 +1417,7 @@ mod tests {
         assert!(result.business.is_empty());
         assert!(result.website.is_empty());
         assert!(result.annual.is_empty());
+        assert!(result.quarterly.is_empty());
         assert_eq!(result.filing_date, "2026-07-30");
         assert_eq!(result.filing_label(), Some("10-K"));
         let successor = IssuerProfile { cik: 5678, ..result };
@@ -1400,7 +1430,9 @@ mod tests {
     }
 
     #[test]
-    fn annual_financials_are_newest_first_and_keep_missing_values() {
+    fn financial_periods_are_newest_first_and_keep_missing_values() {
+        let annual_url = "https://www.sec.gov/Archives/edgar/data/1234/annual.htm";
+        let q3_url = "https://www.sec.gov/Archives/edgar/data/1234/q3.htm";
         let table = Value::table(vec![
             ("period_start", Value::Strs(vec!["2024-07-01".into(), "2025-07-01".into()])),
             ("period_end", Value::Strs(vec!["2025-06-30".into(), "2026-06-30".into()])),
@@ -1408,11 +1440,18 @@ mod tests {
             ("revenue", Value::F64s(vec![281_724_000_000.0, 331_839_000_000.0])),
             ("net_income", Value::F64s(vec![101_832_000_000.0, 133_749_000_000.0])),
             ("diluted_eps", Value::F64s(vec![f64::NAN, 17.95])),
+            ("filing_url", Value::Strs(vec!["".into(), annual_url.into()])),
+            ("revenue_ytd_url", Value::Strs(vec!["".into(), q3_url.into()])),
         ]).expect("table");
-        let annual = decode_annual_financials(Some(&table)).unwrap();
+        let annual = decode_financial_periods(Some(&table)).unwrap();
         assert_eq!(annual[0].period_end, "2026-06-30");
         assert_eq!(annual[0].diluted_eps, Some(17.95));
         assert_eq!(annual[1].diluted_eps, None);
+        let sources = annual[0].sources.as_deref().expect("quarterly filing sources");
+        assert_eq!(sources.filing_url, annual_url);
+        assert_eq!(sources.revenue_ytd_url, q3_url);
+        assert!(sources.net_income_ytd_url.is_empty());
+        assert!(annual[1].sources.is_none());
     }
 
     #[test]

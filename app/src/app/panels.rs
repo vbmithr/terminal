@@ -78,6 +78,11 @@ fn description(
                         ui.label(RichText::new("Issuer profile unavailable").color(muted())).on_hover_text(error);
                     }
                 },
+                DesBlock::QuarterlySources => {
+                    if let Ok(Some(profile)) = &presentation.profile {
+                        des_quarterly_sources(ui, profile);
+                    }
+                }
                 DesBlock::Functions => {
                     ui.menu_button("Functions", |ui| {
                         if ui.button("Chart").clicked() {
@@ -218,6 +223,24 @@ fn des_sources(ui: &mut Ui, profile: &IssuerProfile) {
     });
     if !profile.refreshed_at.is_empty() {
         ui.label(RichText::new(format!("Profile refreshed {}", profile.refreshed_at)).color(muted()));
+    }
+}
+
+fn des_quarterly_sources(ui: &mut Ui, profile: &IssuerProfile) {
+    for period in &profile.quarterly {
+        let Some(sources) = &period.sources else { continue };
+        for (metric, ytd_url) in [("Revenue", &sources.revenue_ytd_url), ("Net income", &sources.net_income_ytd_url)] {
+            if ytd_url.is_empty() {
+                continue;
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(format!("{} · {metric} calculated from", period.period_end)).color(muted()));
+                ui.hyperlink_to("10-K", &sources.filing_url);
+                if *ytd_url != sources.filing_url {
+                    ui.hyperlink_to("Q3 10-Q", ytd_url);
+                }
+            });
+        }
     }
 }
 

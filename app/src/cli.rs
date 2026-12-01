@@ -250,14 +250,26 @@ fn issuer_report(key: &str, front: &str, profile: &crate::rayforce_history::Issu
             let _ = writeln!(out, "{label:<11}{value}");
         }
     }
-    for period in &profile.annual {
-        let _ = writeln!(out, "annual     {} to {} ({})", period.period_start, period.period_end, period.currency);
-        for (label, value) in [
-            ("revenue", period.revenue),
-            ("net_income", period.net_income),
-            ("diluted_eps", period.diluted_eps),
-        ] {
-            let _ = writeln!(out, "  {label:<13}{}", value.map_or_else(|| "unavailable".into(), |v| v.to_string()));
+    for (frequency, periods) in [("annual", &profile.annual), ("quarterly", &profile.quarterly)] {
+        for period in periods {
+            let _ = writeln!(out, "{frequency:<11}{} to {} ({})", period.period_start, period.period_end, period.currency);
+            let sources = period.sources.as_deref();
+            for (label, value, ytd_url) in [
+                ("revenue", period.revenue, sources.map(|s| s.revenue_ytd_url.as_str())),
+                ("net_income", period.net_income, sources.map(|s| s.net_income_ytd_url.as_str())),
+                ("diluted_eps", period.diluted_eps, None),
+            ] {
+                let value = value.map_or_else(|| "unavailable".into(), |v| v.to_string());
+                if let Some(ytd_url) = ytd_url.filter(|url| !url.is_empty())
+                    && let Some(sources) = sources
+                {
+                    let _ = writeln!(out, "  {label:<13}{value} (calculated)");
+                    let _ = writeln!(out, "    full year   {}", sources.filing_url);
+                    let _ = writeln!(out, "    nine months {ytd_url}");
+                } else {
+                    let _ = writeln!(out, "  {label:<13}{value}");
+                }
+            }
         }
     }
     out

@@ -9,7 +9,7 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use rhai::{Array, Dynamic, Engine, ImmutableString, Map, Scope};
 
-use crate::rayforce_history::IssuerProfile;
+use crate::rayforce_history::{FinancialPeriod, IssuerProfile};
 
 const SOURCE_LIMIT: usize = 16 * 1024;
 const METRIC_LIMIT: usize = 20;
@@ -53,7 +53,7 @@ pub fn read_source(path: &Path) -> Result<(String, String)> {
 pub fn evaluate(source: &str, symbol: &str, profile: Option<&IssuerProfile>) -> Result<ScriptOutput> {
     ensure!(source.len() <= SOURCE_LIMIT, "script exceeds 16 KiB");
     let periods = profile.map(|p| p.annual.as_slice()).unwrap_or_default();
-    let mut scope = panel_scope(symbol, periods);
+    let mut scope = panel_scope(symbol, profile);
     let result = run(&engine(), &mut scope, source)?;
     ensure!(result.len() <= METRIC_LIMIT, "script returned more than {METRIC_LIMIT} metrics");
     let mut metrics = Vec::new();
@@ -90,7 +90,8 @@ fn engine() -> Engine {
         .set_max_expr_depths(32, 16)
         .set_max_string_size(4_096)
         .set_max_array_size(128)
-        .set_max_map_size(32)
+        // Rhai counts nested map entries when scripts pass financial arrays to helpers.
+        .set_max_map_size(128)
         .on_print(|_| {})
         .on_debug(|_, _, _| {});
 
@@ -101,25 +102,62 @@ fn run(engine: &Engine, scope: &mut Scope<'_>, source: &str) -> Result<Array> {
     engine.eval_with_scope::<Array>(scope, source).map_err(|error| anyhow::anyhow!("{error}"))
 }
 
-fn panel_scope(symbol: &str, periods: &[crate::rayforce_history::AnnualFinancials]) -> Scope<'static> {
+fn period_map(period: &FinancialPeriod) -> Map {
     let number = |value: Option<f64>| value.map_or(Dynamic::UNIT, Dynamic::from_float);
-    let annual: Array = periods
-        .iter()
-        .map(|p| {
-            let map = Map::from_iter([
-                ("period_start".into(), Dynamic::from(p.period_start.clone())),
-                ("period_end".into(), Dynamic::from(p.period_end.clone())),
-                ("currency".into(), Dynamic::from(p.currency.clone())),
-                ("revenue".into(), number(p.revenue)),
-                ("net_income".into(), number(p.net_income)),
-                ("diluted_eps".into(), number(p.diluted_eps)),
-            ]);
-            Dynamic::from_map(map)
-        })
-        .collect();
+    Map::from_iter([
+        ("period_start".into(), Dynamic::from(period.period_start.clone())),
+        ("period_end".into(), Dynamic::from(period.period_end.clone())),
+        ("currency".into(), Dynamic::from(period.currency.clone())),
+        ("revenue".into(), number(period.revenue)),
+        ("net_income".into(), number(period.net_income)),
+        ("diluted_eps".into(), number(period.diluted_eps)),
+    ])
+}
+
+/// Match an issuer's fiscal periods using both boundaries to allow for 52/53-week calendars.
+fn prior_year_quarter<'a>(period: &FinancialPeriod, quarters: &'a [FinancialPeriod]) -> Option<&'a FinancialPeriod> {
+    let date = |text| chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d").ok();
+    let near_year_before = |current: chrono::NaiveDate, earlier| {
+        date(earlier).is_some_and(|earlier| (350..=380).contains(&(current - earlier).num_days()))
+    };
+    let start = date(&period.period_start)?;
+    let end = date(&period.period_end)?;
+    let mut matches = quarters.iter().filter(|other| {
+        period.currency == other.currency
+            && near_year_before(start, &other.period_start)
+            && near_year_before(end, &other.period_end)
+    });
+    let matched = matches.next()?;
+    matches.next().is_none().then_some(matched)
+}
+
+fn panel_scope(symbol: &str, profile: Option<&IssuerProfile>) -> Scope<'static> {
+    let annual = profile.map(|p| p.annual.as_slice()).unwrap_or_default();
+    let quarterly = profile.map(|p| p.quarterly.as_slice()).unwrap_or_default();
     let mut scope = Scope::new();
     scope.push_constant("symbol", symbol.to_owned());
-    scope.push_constant("annual", annual);
+    scope.push_constant("annual", annual.iter().map(|p| Dynamic::from_map(period_map(p))).collect::<Array>());
+    scope.push_constant(
+        "quarterly",
+        quarterly
+            .iter()
+            .map(|period| {
+                let mut fields = period_map(period);
+                let prior =
+                    prior_year_quarter(period, quarterly).map_or(Dynamic::UNIT, |p| Dynamic::from_map(period_map(p)));
+                fields.insert("prior_year".into(), prior);
+                fields.insert(
+                    "revenue_calculated".into(),
+                    Dynamic::from_bool(period.sources.as_ref().is_some_and(|s| !s.revenue_ytd_url.is_empty())),
+                );
+                fields.insert(
+                    "net_income_calculated".into(),
+                    Dynamic::from_bool(period.sources.as_ref().is_some_and(|s| !s.net_income_ytd_url.is_empty())),
+                );
+                Dynamic::from_map(fields)
+            })
+            .collect::<Array>(),
+    );
     scope
 }
 
@@ -172,6 +210,7 @@ pub enum DesBlock {
     Listing { title: String, fields: Vec<(String, String)> },
     PricePreview,
     IssuerSources,
+    QuarterlySources,
     Functions,
 }
 
@@ -218,6 +257,8 @@ impl DesSource {
 
 fn describe(source: &str, symbol: &str, profile: &Result<Option<IssuerProfile>, String>) -> Result<Vec<DesBlock>> {
     let mut engine = engine();
+    // Rhai counts nested array entries across the whole layout, including both financial tables.
+    engine.set_max_array_size(256);
     engine.register_fn("decimal", |value: Dynamic, places: i64| {
         let places = places.clamp(0, 8) as usize;
         value
@@ -228,8 +269,7 @@ fn describe(source: &str, symbol: &str, profile: &Result<Option<IssuerProfile>, 
             .map_or_else(|| "—".into(), |value| format!("{value:.places$}"))
     });
     let cached = profile.as_ref().ok().and_then(Option::as_ref);
-    let periods = cached.map(|p| p.annual.as_slice()).unwrap_or_default();
-    let mut scope = panel_scope(symbol, periods);
+    let mut scope = panel_scope(symbol, cached);
     scope.push_constant("asset_class", tr_data::security(symbol).class.label());
     let issuer = cached
         .map(|profile| {
@@ -304,6 +344,7 @@ fn des_block(value: Dynamic) -> Result<DesBlock> {
         }
         "price_preview" => DesBlock::PricePreview,
         "issuer_sources" => DesBlock::IssuerSources,
+        "quarterly_sources" => DesBlock::QuarterlySources,
         "functions" => DesBlock::Functions,
         _ => anyhow::bail!("unknown DES widget {widget}"),
     };
@@ -348,7 +389,6 @@ fn des_text_array(value: Dynamic) -> Result<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rayforce_history::AnnualFinancials;
 
     #[test]
     fn seeded_des_is_editable_and_survives_startup() {
@@ -377,14 +417,53 @@ mod tests {
             filing_url: "https://www.sec.gov/Archives/edgar/data/1/example.htm".into(),
             filing_date: "2026-01-15".into(),
             refreshed_at: String::new(),
-            annual: vec![AnnualFinancials {
-                period_start: "2025-01-01".into(),
-                period_end: "2025-12-31".into(),
+            annual: vec![
+                FinancialPeriod {
+                    period_start: "2025-01-01".into(),
+                    period_end: "2025-12-31".into(),
+                    currency: "USD".into(),
+                    revenue: Some(125_000_000.0),
+                    net_income: None,
+                    diluted_eps: Some(1.5),
+                    sources: None,
+                },
+                FinancialPeriod {
+                    period_start: "2024-01-01".into(),
+                    period_end: "2024-12-31".into(),
+                    currency: "USD".into(),
+                    revenue: Some(100_000_000.0),
+                    net_income: Some(16_000_000.0),
+                    diluted_eps: Some(1.0),
+                    sources: None,
+                },
+            ],
+            quarterly: [
+                ("2026-07-01", "2026-09-30", 120_000_000.0),
+                ("2026-04-01", "2026-06-30", 100_000_000.0),
+                ("2026-01-01", "2026-03-31", 100_000_000.0),
+                ("2025-10-01", "2025-12-31", 100_000_000.0),
+                ("2025-07-01", "2025-09-30", 100_000_000.0),
+                ("2025-04-01", "2025-06-30", 100_000_000.0),
+                ("2025-01-01", "2025-03-31", 100_000_000.0),
+                ("2024-10-01", "2024-12-31", 100_000_000.0),
+            ]
+            .into_iter()
+            .map(|(start, end, revenue)| FinancialPeriod {
+                period_start: start.into(),
+                period_end: end.into(),
                 currency: "USD".into(),
-                revenue: Some(125_000_000.0),
+                revenue: Some(revenue),
                 net_income: None,
-                diluted_eps: Some(1.5),
-            }],
+                diluted_eps: None,
+                sources: (end == "2026-09-30").then(|| {
+                    Box::new(crate::rayforce_history::QuarterSources {
+                        filing_url: "https://www.sec.gov/Archives/edgar/data/1/annual.htm".into(),
+                        revenue_ytd_url: "https://www.sec.gov/Archives/edgar/data/1/q3.htm".into(),
+                        net_income_ytd_url: String::new(),
+                    })
+                }),
+            })
+            .collect(),
         };
         let profile = Ok(Some(profile));
         let sections = describe(DEFAULT_DES, "EXAMPLE", &profile).unwrap();
@@ -395,6 +474,8 @@ mod tests {
             DesBlock::Listing { .. },
             DesBlock::Section(issuer),
             DesBlock::Section(annual),
+            DesBlock::Section(quarterly),
+            DesBlock::QuarterlySources,
             DesBlock::IssuerSources,
             DesBlock::Functions,
         ] = sections.as_slice()
@@ -405,8 +486,16 @@ mod tests {
             issuer.lines,
             ["Example", "SEC industry · Semiconductors", "Business · 10-K excerpt", "Makes chips."]
         );
-        assert_eq!(annual.columns, ["Fiscal year ended", "2025-12-31"]);
-        assert_eq!(annual.rows, [["Revenue", "125"], ["Net income", "—"], ["Diluted EPS", "1.50"]]);
+        assert_eq!(annual.columns, ["Fiscal year ended", "2025-12-31", "2024-12-31"]);
+        assert_eq!(
+            annual.rows,
+            [["Revenue", "125", "100"], ["Net income", "—", "16"], ["Diluted EPS", "1.50", "1.00"]]
+        );
+        assert_eq!(quarterly.columns.len(), 9);
+        assert_eq!(&quarterly.rows[0][..2], ["Revenue", "120 (Calculated)"]);
+        assert_eq!(&quarterly.rows[1][..2], ["Revenue YoY", "20.0%"]);
+        assert_eq!(quarterly.rows[1][5], "—");
+        assert!(quarterly.column_hints[1].contains("Prior year ended 2025-09-30"));
         let bad = r#"[#{ title: "Bad table", columns: ["A"], rows: [["A", "B"]] }]"#;
         assert!(describe(bad, "EXAMPLE", &profile).is_err());
     }
@@ -449,13 +538,14 @@ mod tests {
 
     #[test]
     fn sample_preserves_missing_facts_and_computes_growth() {
-        let make_year = |revenue, net_income, diluted_eps| AnnualFinancials {
+        let make_year = |revenue, net_income, diluted_eps| FinancialPeriod {
             period_start: "2025-01-01".into(),
             period_end: "2025-12-31".into(),
             currency: "USD".into(),
             revenue,
             net_income,
             diluted_eps,
+            sources: None,
         };
         let profile = IssuerProfile {
             cik: 1,
@@ -467,6 +557,7 @@ mod tests {
             filing_date: String::new(),
             refreshed_at: String::new(),
             annual: vec![make_year(Some(125.0), Some(25.0), None), make_year(Some(100.0), Some(20.0), Some(1.0))],
+            quarterly: Vec::new(),
         };
         let output = evaluate(include_str!("../../examples/financial-trends.rhai"), "EXAMPLE", Some(&profile)).unwrap();
         assert_eq!(output.metrics.iter().map(|m| m.value).collect::<Vec<_>>(), [Some(25.0), Some(20.0), None]);

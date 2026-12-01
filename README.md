@@ -286,9 +286,12 @@ From the repository checkout, run `NVDA SCRIPT examples/financial-trends.rhai` t
 is started from elsewhere. Omit `NVDA` to use the active security. Use **Change Security…**
 or add the pane to a link group with `LINK BLUE` to recalculate it for another ticker.
 
-The script receives `symbol` and an `annual` array with the cached fiscal periods, newest
-first. Each period has `period_start`, `period_end`, `currency`, `revenue`, `net_income`, and
-`diluted_eps`. Missing facts are Rhai’s `()`. The script returns an array of metric maps with
+The script receives `symbol` and `annual` and `quarterly` arrays with the cached fiscal periods,
+newest first. Each period has `period_start`, `period_end`, `currency`, `revenue`, `net_income`,
+and `diluted_eps`. Every quarterly row also has a `prior_year` map when there is a comparable
+quarter in the same currency within 350–380 days of both period boundaries. Missing facts
+and comparisons are Rhai’s `()`. Quarterly rows also have `revenue_calculated` and
+`net_income_calculated` flags. The script returns an array of metric maps with
 `label`, a numeric `value` or `()`, and optional `unit` text. Terminal fetches the data and
 evaluates the script on a worker. The script runs with bounded execution and has no module
 imports or access to the filesystem, network, or pane controls.
@@ -327,6 +330,7 @@ to change the layout:
 | `price_preview` | Daily preview with click-through to GP |
 | `listing` | Text `title` and an ordered `fields` array of `[key, label]` pairs, as shown in the bundled script |
 | `issuer_sources` | SEC filing, issuer website, and profile refresh time |
+| `quarterly_sources` | SEC filing links for each calculated Q4 value |
 | `functions` | Menu for related functions |
 
 A custom text or table block needs a text `title` and can include text `lines`, a text `caption`,
@@ -335,11 +339,17 @@ supplies header hover text. `decimal(value, places)` formats a number and displa
 for missing values.
 
 The script receives `symbol`, `asset_class` (for example `"Equity"` or `"Future"`), and the same
-`annual` array as a SCRIPT pane. The `issuer` map has `name`, `industry`, `business`, `cik`,
+`annual` and `quarterly` arrays as a SCRIPT pane. The `issuer` map has `name`, `industry`, `business`, `cik`,
 `filing_label`, `filing_date`, and `refreshed_at`. When there is no profile, `issuer` is `()`
-and `annual` is empty. `issuer_unavailable` is true if the profile lookup failed.
-For an older issuer-only override, use the bundled layout as a starting point and insert
-your custom sections where you want them.
+and both arrays are empty. `issuer_unavailable` is true if the profile lookup failed.
+
+The bundled layout shows **Quarterly financials** when the front has reported fiscal-quarter
+data, with revenue growth for quarters that have a comparable prior-year period. When the
+front calculates Q4 revenue or net income from the full year and first nine months, DES
+labels the figure **Calculated** and links to the source filings. Diluted EPS appears when
+the quarter has a reported value. Fronts without quarterly data still show annual figures. Installed copies of `scripts/des.rhai`
+are preserved. To add the section to an existing customized script, copy the quarterly block
+and its helper functions from the bundled example.
 
 ## Architecture
 
