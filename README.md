@@ -356,8 +356,8 @@ and both arrays are empty. `issuer_unavailable` is true if the profile lookup fa
 The bundled layout shows **Quarterly financials** when the front has reported fiscal-quarter
 data, with revenue growth for quarters that have a comparable prior-year period. When the
 front calculates a Q4 figure from the full year and first nine months, DES labels it
-**Calculated** and links to the filings. Diluted EPS appears when the quarter has a reported
-value. Both tables divide gross profit, operating income, and net income by positive revenue
+**Calculated** and links to the filings, which open in your default browser. Diluted EPS
+appears when the quarter has a reported value. Both tables divide gross profit, operating income, and net income by positive revenue
 to show their respective margins. Gross and operating margins are marked **Calculated**
 when a Q4 input was derived. Fronts without quarterly
 data still show annual figures. Installed copies of `scripts/des.rhai`

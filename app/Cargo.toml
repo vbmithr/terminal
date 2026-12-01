@@ -21,7 +21,7 @@ toml.workspace = true
 tracing.workspace = true
 futures = "0.3"
 egui = { version = "0.36", default-features = false }
-eframe = { version = "0.36", default-features = false, features = ["wgpu_no_default_features", "wayland", "x11", "wgpu", "default_fonts"] }
+eframe = { version = "0.36", default-features = false, features = ["wgpu_no_default_features", "wayland", "x11", "wgpu", "default_fonts", "links"] }
 tr-macos.workspace = true
 tokio.workspace = true
 tracing-subscriber.workspace = true
