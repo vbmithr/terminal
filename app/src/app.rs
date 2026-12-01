@@ -601,7 +601,7 @@ fn settings_path() -> std::path::PathBuf {
 }
 
 /// Open a URL or path with the system handler.
-pub fn open_external(target: &str) -> std::io::Result<()> {
+pub fn open_external(target: impl AsRef<std::ffi::OsStr>) -> std::io::Result<()> {
     let opener = if cfg!(target_os = "macos") {
         "open"
     } else if cfg!(target_os = "windows") {
@@ -612,8 +612,49 @@ pub fn open_external(target: &str) -> std::io::Result<()> {
     std::process::Command::new(opener).arg(target).spawn().map(|_| ())
 }
 
+fn open_script_in_editor(path: &std::path::Path) -> std::io::Result<()> {
+    let path = std::path::absolute(path)?;
+    if !path.metadata()?.is_file() {
+        return Err(std::io::Error::other("script must be a regular file"));
+    }
+    if let Some(editor) = ["VISUAL", "EDITOR"].into_iter()
+        .filter_map(|name| std::env::var(name).ok())
+        .find(|editor| !editor.trim().is_empty())
+    {
+        let args = shlex::split(&editor)
+            .ok_or_else(|| std::io::Error::other("invalid quoting in VISUAL or EDITOR"))?;
+        let (program, args) = args.split_first()
+            .filter(|(program, _)| !program.is_empty())
+            .ok_or_else(|| std::io::Error::other("VISUAL or EDITOR must name an executable"))?;
+        return std::process::Command::new(program).args(args).arg(path).spawn().map(|_| ());
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        // Ask for the plain-text editor explicitly. MIME sniffing can classify Rhai as TypeScript.
+        let query = std::process::Command::new("xdg-mime").args(["query", "default", "text/plain"]).output()?;
+        let handler = String::from_utf8_lossy(&query.stdout);
+        let handler = handler.trim();
+        if !query.status.success() || handler.is_empty() {
+            return Err(std::io::Error::other("no desktop text editor configured; set VISUAL or EDITOR"));
+        }
+        std::process::Command::new("gtk-launch").arg(handler).arg(path).spawn().map(|_| ())
+    }
+    #[cfg(target_os = "macos")]
+    return std::process::Command::new("open").arg("-t").arg(path).spawn().map(|_| ());
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    open_external(path)
+}
+
 fn prefs_path() -> std::path::PathBuf {
     config_dir().join("prefs.toml")
+}
+
+fn des_script_path(panels: &prefs::PanelDefaults) -> std::path::PathBuf {
+    panels.des_script.as_deref().map_or_else(
+        || crate::script::default_des_path(&config_dir()),
+        workspace::expand_home,
+    )
 }
 
 impl TerminalApp {
@@ -1633,12 +1674,7 @@ impl TerminalApp {
                             pane: p.id,
                             symbol: symbol.clone(),
                             requested,
-                            script: Some(
-                                self.prefs.panels.des_script.as_deref().map_or_else(
-                                    || crate::script::default_des_path(&config_dir()),
-                                    workspace::expand_home,
-                                ),
-                            ),
+                            script: Some(des_script_path(&self.prefs.panels)),
                             cached: des_source.clone(),
                         });
                     }

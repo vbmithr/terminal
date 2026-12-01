@@ -299,9 +299,12 @@ the revised script.
 ### Customizing DES
 
 Terminal creates `scripts/des.rhai` in its configuration directory on startup if the file is
-missing. On Linux the usual path is `~/.config/terminal/scripts/des.rhai`. Edit that file, then
-right-click a DES tab and choose **Reload Script**. Scheduled data refreshes and security changes
-within the tab reuse the loaded script. Subsequent launches preserve your edits.
+missing. On Linux the usual path is `~/.config/terminal/scripts/des.rhai`. Right-click a DES
+tab and choose **Open Script** to open the configured file in the editor named by `VISUAL`
+or `EDITOR`. With neither variable set, Terminal uses the desktop's default plain-text editor
+on Linux and macOS. Save your changes and choose **Reload Script** from the same menu.
+Scheduled data refreshes and security changes within the tab reuse the loaded script.
+Subsequent launches preserve your edits.
 
 To use a different file, set `des_script` in the existing `[panels]` section of `prefs.toml`, then
 restart Terminal:

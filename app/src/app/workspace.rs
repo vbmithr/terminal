@@ -160,6 +160,7 @@ enum GroupCmd {
     Close(PaneId),
     Describe(PaneId, String),
     ChangeSecurity(PaneId),
+    OpenDesScript,
     ReloadDesScript(PaneId),
     CloseOthers(PaneId),
     PopOut(PaneId),
@@ -1484,9 +1485,15 @@ impl TerminalApp {
                     cmds.push(GroupCmd::ChangeSecurity(pid));
                     ui.close();
                 }
-                if matches!(pane.kind, PaneKind::Description { .. }) && ui.button("Reload Script").clicked() {
-                    cmds.push(GroupCmd::ReloadDesScript(pid));
-                    ui.close();
+                if matches!(pane.kind, PaneKind::Description { .. }) {
+                    if ui.button("Open Script").clicked() {
+                        cmds.push(GroupCmd::OpenDesScript);
+                        ui.close();
+                    }
+                    if ui.button("Reload Script").clicked() {
+                        cmds.push(GroupCmd::ReloadDesScript(pid));
+                        ui.close();
+                    }
                 }
                 if let Some(symbol) = pane.kind.symbol()
                     && ui.button(format!("Describe {symbol}")).clicked()
@@ -1723,6 +1730,13 @@ impl TerminalApp {
                 }
                 GroupCmd::Close(id) => self.close_pane(id),
                 GroupCmd::ChangeSecurity(id) => self.open_security_picker(id),
+                GroupCmd::OpenDesScript => {
+                    let path = super::des_script_path(&self.prefs.panels);
+                    self.status = match super::open_script_in_editor(&path) {
+                        Ok(()) => format!("Opening {}", path.display()),
+                        Err(error) => format!("Could not open {}: {error}", path.display()),
+                    };
+                }
                 GroupCmd::ReloadDesScript(id) => {
                     if let Some(i) = self.idx(id)
                         && let PaneKind::Description { des_requested, des_source, .. } = &mut self.panes[i].kind
@@ -1904,6 +1918,17 @@ mod tests {
         assert_eq!(app.focus, chart);
         assert_eq!(app.palette.security_target, Some(chart));
         assert_ne!(app.palette.security_target, Some(description));
+    }
+
+    #[test]
+    fn open_des_script_reports_a_missing_override() {
+        let mut app = super::super::tests::test_app();
+        let path = crate::worker::config_dir().join("missing-des-override.rhai");
+        app.prefs.panels.des_script = Some(path.to_string_lossy().into_owned());
+
+        app.apply_group_cmds(vec![GroupCmd::OpenDesScript]);
+
+        assert!(app.status.starts_with(&format!("Could not open {}:", path.display())));
     }
 
     #[test]
