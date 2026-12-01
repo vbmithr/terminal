@@ -95,6 +95,8 @@ pub enum PaneKind {
         preview_requested: Option<Instant>,
         preview: Option<Result<crate::worker::PricePreview, String>>,
         des_requested: Option<Instant>,
+        des_reload: bool,
+        des_reload_error: Option<String>,
         des_source: Option<Arc<crate::script::DesSource>>,
         des: Option<Box<Result<crate::script::DesPresentation, String>>>,
     },
@@ -208,9 +210,50 @@ impl PaneKind {
             preview_requested: None,
             preview: None,
             des_requested: None,
+            des_reload: false,
+            des_reload_error: None,
             des_source: None,
             des: None,
         }
+    }
+
+    fn reload_des_script(&mut self) -> bool {
+        let Self::Description { des_requested, des_reload, .. } = self else { return false };
+        *des_requested = None;
+        *des_reload = true;
+        true
+    }
+
+    fn accept_des_layout(
+        &mut self,
+        symbol: &str,
+        requested: Instant,
+        reloaded: bool,
+        source: Option<Arc<crate::script::DesSource>>,
+        result: Result<crate::script::DesPresentation, String>,
+    ) {
+        let Self::Description {
+            symbol: current, des_requested, des_source, des_reload_error, des, ..
+        } = self else { return };
+        if current != symbol || *des_requested != Some(requested) {
+            return;
+        }
+
+        if reloaded {
+            let error = match &result {
+                Ok(layout) => layout.override_error.as_ref(),
+                Err(error) => Some(error),
+            };
+            if let Some(error) = error
+                && matches!(des.as_deref(), Some(Ok(layout)) if layout.override_error.is_none())
+            {
+                *des_reload_error = Some(error.clone());
+                return;
+            }
+            *des_reload_error = None;
+        }
+        *des_source = source;
+        *des = Some(Box::new(result));
     }
 
     fn tab_title(&self) -> String {
@@ -478,6 +521,7 @@ pub struct TerminalApp {
     renaming_layout: Option<(String, String)>,
 
     prefs: Prefs,
+    des_watch: Option<crate::script_watch::ScriptWatch>,
     /// Built-in and custom themes, and the theme last applied to egui.
     themes: Vec<crate::themes::Theme>,
     theme_store: crate::themes::ThemeStore,
@@ -686,6 +730,10 @@ impl TerminalApp {
                 _ => crate::themes::find(&themes, &v).map_or(prefs.appearance.theme.clone(), |t| t.name.clone()),
             };
         }
+        let script_path = des_script_path(&prefs.panels);
+        let des_watch = crate::script_watch::ScriptWatch::new(&script_path, ctx.clone())
+            .inspect_err(|error| tracing::warn!("watching {}: {error:#}", script_path.display()))
+            .ok();
         let settings = crate::storage::read_config::<Settings>(&settings_path());
         let mut app = Self {
             worker,
@@ -714,6 +762,7 @@ impl TerminalApp {
             system_theme: ctx.system_theme(),
             layout_theme: false,
             prefs,
+            des_watch,
             rebinding: None,
             hotkey_filter: String::new(),
             settings_tab: SettingsTab::Appearance,
@@ -1164,14 +1213,9 @@ impl TerminalApp {
                         *preview = Some(result);
                     }
                 }
-                Response::Des { pane, symbol, requested, source, result } => {
-                    if let Some(p) = self.panes.iter_mut().find(|p| p.id == pane)
-                        && let PaneKind::Description { symbol: current, des_requested, des_source, des, .. } = &mut p.kind
-                        && *current == symbol
-                        && *des_requested == Some(requested)
-                    {
-                        *des_source = source;
-                        *des = Some(Box::new(result));
+                Response::Des { pane, symbol, requested, reloaded, source, result } => {
+                    if let Some(p) = self.panes.iter_mut().find(|p| p.id == pane) {
+                        p.kind.accept_des_layout(&symbol, requested, reloaded, source, result);
                     }
                 }
                 Response::Quotes { asked, quotes } => {
@@ -1626,6 +1670,11 @@ impl TerminalApp {
     }
 
     fn periodic(&mut self, ctx: &egui::Context) {
+        if self.des_watch.as_ref().is_some_and(|watch| watch.take_reload(ctx)) {
+            for pane in &mut self.panes {
+                pane.kind.reload_des_script();
+            }
+        }
         let visible = self.visible_panes();
         let shown = |f: &dyn Fn(&PaneKind) -> bool| visible.iter().any(|&i| f(&self.panes[i].kind));
         let visible_wl = self.sidebar_open || shown(&|k| matches!(k, PaneKind::Watchlist));
@@ -1658,7 +1707,7 @@ impl TerminalApp {
                         pane: p.id, symbol: script.symbol.clone(), source: script.source.clone(),
                     });
                 }
-                PaneKind::Description { symbol, fetched, preview_requested, des_requested, des_source, .. } => {
+                PaneKind::Description { symbol, fetched, preview_requested, des_requested, des_reload, des_source, .. } => {
                     if fetched.is_none_or(|t| t.elapsed() > Duration::from_secs(20)) {
                         *fetched = Some(Instant::now());
                         self.worker.send(Request::Quotes(vec![symbol.clone()]));
@@ -1675,6 +1724,7 @@ impl TerminalApp {
                             symbol: symbol.clone(),
                             requested,
                             script: Some(des_script_path(&self.prefs.panels)),
+                            reload: std::mem::take(des_reload),
                             cached: des_source.clone(),
                         });
                     }
@@ -1999,6 +2049,45 @@ mod tests {
 
     fn symbol_of(app: &TerminalApp, id: PaneId) -> Option<String> {
         app.idx(id).and_then(|i| app.panes[i].kind.symbol().map(str::to_string))
+    }
+
+    #[test]
+    fn des_keeps_the_working_script_after_a_failed_reload() {
+        use crate::script::{DesBlock, DesSource};
+
+        let mut pane = PaneKind::description("NVDA".into());
+        let good = Arc::new(DesSource::Override {
+            source: r#"[#{ widget: "price_preview" }]"#.into(),
+            path: "des.rhai".into(),
+        });
+        let bad = Arc::new(DesSource::Override { source: "let =".into(), path: "des.rhai".into() });
+        let request = |pane: &mut PaneKind| {
+            let PaneKind::Description { des_requested, .. } = pane else { unreachable!() };
+            let now = Instant::now();
+            *des_requested = Some(now);
+            now
+        };
+
+        let evaluate = |source: &DesSource| source.evaluate("NVDA", Ok(None)).map_err(|error| error.to_string());
+        let first = request(&mut pane);
+        pane.accept_des_layout("NVDA", first, false, Some(good.clone()), evaluate(&good));
+        let broken = request(&mut pane);
+        pane.accept_des_layout("NVDA", broken, true, Some(bad.clone()), evaluate(&bad));
+        assert!(matches!(
+            &pane,
+            PaneKind::Description { des_source: Some(source), des_reload_error: Some(_), des: Some(layout), .. }
+                if Arc::ptr_eq(source, &good)
+                    && matches!(layout.as_ref(), Ok(layout) if matches!(layout.sections.as_slice(), [DesBlock::PricePreview]))
+        ));
+
+        let fixed = request(&mut pane);
+        pane.accept_des_layout("NVDA", fixed, true, Some(good.clone()), evaluate(&good));
+        pane.accept_des_layout("NVDA", broken, true, Some(bad.clone()), evaluate(&bad));
+        assert!(matches!(
+            pane,
+            PaneKind::Description { des_source: Some(source), des_reload_error: None, .. }
+                if Arc::ptr_eq(&source, &good)
+        ));
     }
 
     #[test]

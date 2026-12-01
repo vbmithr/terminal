@@ -302,9 +302,9 @@ Terminal creates `scripts/des.rhai` in its configuration directory on startup if
 missing. On Linux the usual path is `~/.config/terminal/scripts/des.rhai`. Right-click a DES
 tab and choose **Open Script** to open the configured file in the editor named by `VISUAL`
 or `EDITOR`. With neither variable set, Terminal uses the desktop's default plain-text editor
-on Linux and macOS. Save your changes and choose **Reload Script** from the same menu.
-Scheduled data refreshes and security changes within the tab reuse the loaded script.
-Subsequent launches preserve your edits.
+on Linux and macOS. DES reloads the configured file when you save it. **Reload Script** in the
+tab menu also lets you retry manually. Scheduled data refreshes and security changes within
+the tab reuse the loaded script. Subsequent launches preserve your edits.
 
 To use a different file, set `des_script` in the existing `[panels]` section of `prefs.toml`, then
 restart Terminal:
@@ -314,8 +314,8 @@ restart Terminal:
 des_script = "~/path/to/des.rhai"
 ```
 
-If the selected file cannot be loaded or evaluated, DES shows the error on hover and uses the
-bundled [`des.rhai`](examples/des.rhai).
+If a reload fails, DES keeps the last working layout and shows the error on hover. If the file
+fails to load or evaluate the first time, DES uses the bundled [`des.rhai`](examples/des.rhai).
 
 The script returns the complete, ordered list of blocks. Add, remove, or move these widget maps
 to change the layout:

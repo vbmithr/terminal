@@ -1739,10 +1739,8 @@ impl TerminalApp {
                 }
                 GroupCmd::ReloadDesScript(id) => {
                     if let Some(i) = self.idx(id)
-                        && let PaneKind::Description { des_requested, des_source, .. } = &mut self.panes[i].kind
+                        && self.panes[i].kind.reload_des_script()
                     {
-                        *des_requested = None;
-                        *des_source = None;
                         self.reveal(id);
                         self.focus = id;
                     }
@@ -1932,7 +1930,7 @@ mod tests {
     }
 
     #[test]
-    fn reload_des_script_invalidates_only_the_target_tabs_source() {
+    fn reload_des_script_schedules_only_the_target_tab() {
         let mut app = super::super::tests::test_app();
         app.run("NVDA DES", super::super::OpenIn::Match);
         let selected = app.focus;
@@ -1958,11 +1956,11 @@ mod tests {
 
         assert!(matches!(
             app.panes[app.idx(selected).unwrap()].kind,
-            PaneKind::Description { des_requested: None, des_source: None, .. }
+            PaneKind::Description { des_requested: None, des_reload: true, des_source: Some(_), .. }
         ));
         assert!(matches!(
             app.panes[app.idx(other).unwrap()].kind,
-            PaneKind::Description { des_source: Some(_), .. }
+            PaneKind::Description { des_reload: false, des_source: Some(_), .. }
         ));
     }
 

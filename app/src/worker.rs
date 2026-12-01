@@ -121,6 +121,7 @@ pub enum Request {
         requested: Instant,
         script: Option<PathBuf>,
         cached: Option<Arc<crate::script::DesSource>>,
+        reload: bool,
     },
     OpenScript { symbol: String, path: PathBuf },
     RunScript { pane: PaneId, symbol: String, source: String },
@@ -244,6 +245,7 @@ pub enum Response {
         pane: PaneId,
         symbol: String,
         requested: Instant,
+        reloaded: bool,
         source: Option<Arc<crate::script::DesSource>>,
         result: Result<crate::script::DesPresentation, String>,
     },
@@ -754,7 +756,7 @@ async fn handle(s: &Arc<Shared>, req: Request) {
                 .map_err(|error| format!("{error:#}"));
             s.send(Response::PricePreview { pane, symbol, result });
         }
-        Request::Des { pane, symbol, requested, script, cached } => {
+        Request::Des { pane, symbol, requested, script, cached, reload } => {
             let profile = match &s.rayforce {
                 Some(history) if tr_data::security(&symbol).class == tr_core::AssetClass::Equity => {
                     history.issuer_profile(&symbol).await.map_err(|error| format!("{error:#}"))
@@ -763,13 +765,13 @@ async fn handle(s: &Arc<Shared>, req: Request) {
             };
             let key = symbol.clone();
             let (source, result) = rt::blocking(move || {
-                let source = cached.unwrap_or_else(|| Arc::new(crate::script::DesSource::read(script)));
+                let source = cached.filter(|_| !reload).unwrap_or_else(|| Arc::new(crate::script::DesSource::read(script)));
                 let result = source.evaluate(&key, profile).map_err(|error| format!("{error:#}"));
                 (Some(source), result)
             })
             .await
             .unwrap_or_else(|| (None, Err("DES evaluation failed".into())));
-            s.send(Response::Des { pane, symbol, requested, source, result });
+            s.send(Response::Des { pane, symbol, requested, reloaded: reload, source, result });
         }
         Request::Quotes(symbols) => match s.quotes(&symbols).await {
             Ok(quotes) => s.send(Response::Quotes { asked: symbols, quotes }),

@@ -20,6 +20,7 @@ mod palette;
 mod prefs;
 mod rayforce_history;
 mod script;
+mod script_watch;
 mod storage;
 mod symbol_history;
 mod theme;

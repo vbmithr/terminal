@@ -18,6 +18,7 @@ fn description(
     listing: Option<(Listing, std::time::Duration)>,
     quote: Option<&tr_data::Quote>,
     des: Option<&Result<DesPresentation, String>>,
+    reload_error: Option<&str>,
     preview: Option<&Result<PricePreview, String>>,
 ) -> Vec<Action> {
     let security = tr_data::security(symbol);
@@ -34,7 +35,10 @@ fn description(
                 return;
             }
         };
-        if let Some(error) = &presentation.override_error {
+        if let Some(error) = reload_error {
+            ui.label(RichText::new("DES script reload failed · showing last working layout").color(theme::down()))
+                .on_hover_text(error);
+        } else if let Some(error) = &presentation.override_error {
             ui.label(RichText::new("Custom DES script failed · showing bundled DES").color(theme::down()))
                 .on_hover_text(error);
         }
@@ -372,9 +376,10 @@ impl TerminalApp {
                     None => { ui.label(RichText::new("Loading script data…").color(muted())); }
                 }
             }
-            PaneKind::Description { symbol, des, preview, .. } => {
+            PaneKind::Description { symbol, des, des_reload_error, preview, .. } => {
                 actions.extend(description(
-                    ui, symbol, self.worker.cached_listing(symbol), self.quotes.get(symbol), des.as_deref(), preview.as_ref(),
+                    ui, symbol, self.worker.cached_listing(symbol), self.quotes.get(symbol), des.as_deref(),
+                    des_reload_error.as_deref(), preview.as_ref(),
                 ));
             }
             PaneKind::Options(o) => {
