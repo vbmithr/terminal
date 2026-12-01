@@ -42,6 +42,7 @@ const COMMANDS: &[(&str, &str, &str, Option<Action>)] = &[
     ("SPLIT DOWN", "", "split below pane", Some(Action::SplitDown)),
     ("POP", "", "pop out window undock", Some(Action::PopOut)),
     ("CLOSE", "", "close pane", Some(Action::ClosePane)),
+    ("REOPEN", "", "reopen closed tab undo close", Some(Action::ReopenTab)),
     ("LINK OFF", "", "unlink colour group", None),
     ("THEME NEXT", "Cycle to the next theme", "appearance", Some(Action::NextTheme)),
     ("THEME LIGHT", "Use the light theme", "appearance", None),

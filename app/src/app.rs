@@ -503,6 +503,7 @@ pub struct TerminalApp {
     worker: Worker,
     provider: String,
     panes: Vec<Pane>,
+    closed_tabs: Vec<workspace::ClosedTab>,
     dock: Node,
     focus: PaneId,
     next_id: PaneId,
@@ -739,6 +740,7 @@ impl TerminalApp {
             worker,
             provider,
             panes: Vec::new(),
+            closed_tabs: Vec::new(),
             dock: Node::default(),
             focus: 0,
             next_id: 1,
@@ -1059,6 +1061,7 @@ impl TerminalApp {
                 None => self.status = format!("Unknown panel {panel:?}"),
             },
             Function::ClosePane => self.close_pane(self.focus),
+            Function::ReopenTab => self.reopen_closed_tab(),
             Function::PopOut => self.pop_out(self.focus),
             Function::Link(link) => {
                 let focus = self.focus;
@@ -1634,6 +1637,7 @@ impl TerminalApp {
                 self.dock_pane(id, target, crate::dock::Zone::Center);
             }
             A::ClosePane => self.close_pane(self.focus),
+            A::ReopenTab => self.reopen_closed_tab(),
             A::PopOut => self.pop_out(self.focus),
             A::SaveLayout => {
                 self.save_layout();

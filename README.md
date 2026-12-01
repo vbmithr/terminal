@@ -233,6 +233,7 @@ Settings › Hotkeys. On Linux and Windows ⌘ is Ctrl and ⌥ is Alt.
 | Tab · ⇧Tab | next · previous pane |
 | ⌘1 … ⌘0 · ⌘⇧O | new chart, watchlist, news, order book, world markets, yield curve, Congress, politicians, alerts, search pane · options chain |
 | ⌘D · ⌘⇧D · ⌘T · ⌘W · ⌘⇧P | split right · split down · new tab · close pane · pop out |
+| ⌘⇧T | reopen a closed tab (Ctrl+Shift+T on Linux) |
 | ⌘PageDown · ⌘PageUp · ⌘⇧PageDown · ⌘⇧PageUp | next · previous tab of the group · move the tab right · left (or drag it along the tab strip) |
 | ⌘S · ⌥1 … ⌥9 | save layout · switch to saved layout 1–9 |
 | ⌃⌘S (Ctrl+Shift+S) · ⌘⌥S | toggle sidebar · move sidebar to the other side |
@@ -253,6 +254,7 @@ Settings › Hotkeys. On Linux and Windows ⌘ is Ctrl and ⌥ is Alt.
 | `AAPL OMON` · `AAPL CN` · `BTCUSD CRNCY OB` · `WEI` · `GC` · `SECF <query>` | options · news · order book · world markets · yield curve · search |
 | `CONG` · `NVDA CONG` · `POL PELOSI` · `TRACK PELOSI` · `ALERTS` · `REFRESH` | Congress feed · who traded it · profile · track · alerts · refresh |
 | `NEW BOOK` · `SPLIT DOWN NEWS` · `POP` · `LINK GREEN` · `CLOSE` | add, split, pop out, link, close panes |
+| `REOPEN` | reopen the most recently closed tab in this workspace |
 | `LAYOUT 4` · `LAYOUT SAVE Macro` · `LAYOUT Macro` · `LAYOUT RENAME Rates` · `LAYOUT DUP` · `LAYOUT DEL` · `LAYOUT EXPORT` | grid preset · saved layouts |
 | `THEME BLOOMBERG` · `THEME NEXT` · `THEME SYSTEM` · `THEME EDIT` · `THEME COMPACT` · `LAYOUT THEME ON` | themes |
 | `SIDEBAR RIGHT` · `SIDEBAR` · `PREFS` · `HELP` | sidebar side or visibility · settings · help |
@@ -278,6 +280,14 @@ Terminal validates the preset, saves a regular workspace, and opens it. If the n
 the import gets a numbered suffix. You can then move panes and change the linked security with
 **Change Security…**. Autosave writes those changes to the imported workspace. The source preset
 remains available to import again.
+
+### Reopening a closed tab
+
+Run `REOPEN` or choose **Reopen Closed Tab** in **Pane Options**. Terminal remembers the last
+20 closes in the active workspace during this session. It restores the tab's settings and link
+group. If the dock structure is unchanged, it restores the original position, including a split
+that collapsed when its last tab closed. Otherwise it places the tab by a surviving neighbour
+or beside the focused tab.
 
 ### Scripted panes
 

@@ -170,6 +170,7 @@ pub enum Function {
     /// `THEME LIGHT|DARK|SYSTEM|COMPACT|REGULAR|COMFORTABLE`.
     Theme(String),
     ClosePane,
+    ReopenTab,
     Help,
     /// World equity indices / markets overview.
     Wei,
@@ -256,6 +257,7 @@ fn parse_function(head: &str, rest: &[&str]) -> Option<Function> {
         "UPDATE" | "UPDATES" => Function::Update,
         "THEME" => Function::Theme(words().join(" ")),
         "CLOSE" => Function::ClosePane,
+        "REOPEN" if rest.is_empty() => Function::ReopenTab,
         "HELP" | "?" | "H" => Function::Help,
         "WEI" | "MARKETS" | "WORLD" => Function::Wei,
         "GC" | "YCRV" | "CURVE" | "YC" => Function::Curve,
@@ -403,6 +405,7 @@ fn describe(f: &Function) -> String {
         Function::Update => "Check for updates".into(),
         Function::Theme(t) => format!("Theme {t}"),
         Function::ClosePane => "Close focused pane".into(),
+        Function::ReopenTab => "Reopen last closed tab".into(),
         Function::Help => "Help".into(),
         Function::Wei => "World markets overview".into(),
         Function::Curve => "US Treasury yield curve".into(),

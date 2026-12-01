@@ -217,6 +217,7 @@ pub enum Action {
     SplitDown,
     NewTab,
     ClosePane,
+    ReopenTab,
     PopOut,
     SaveLayout,
     Settings,
@@ -262,7 +263,7 @@ pub enum Action {
 }
 
 impl Action {
-    pub const ALL: [Action; 59] = [
+    pub const ALL: [Action; 60] = [
         Action::Help,
         Action::Congress,
         Action::Politicians,
@@ -280,6 +281,7 @@ impl Action {
         Action::SplitDown,
         Action::NewTab,
         Action::ClosePane,
+        Action::ReopenTab,
         Action::PopOut,
         Action::SaveLayout,
         Action::Settings,
@@ -344,6 +346,7 @@ impl Action {
             Action::SplitDown => "Split down".into(),
             Action::NewTab => "New tab".into(),
             Action::ClosePane => "Close pane".into(),
+            Action::ReopenTab => "Reopen closed tab".into(),
             Action::PopOut => "Pop out pane".into(),
             Action::SaveLayout => "Save layout".into(),
             Action::Settings => "Settings".into(),
@@ -396,6 +399,7 @@ impl Action {
             | A::SplitDown
             | A::NewTab
             | A::ClosePane
+            | A::ReopenTab
             | A::PopOut
             | A::Settings
             | A::ChangeSecurity
@@ -613,6 +617,7 @@ impl Default for Keymap {
         bind(Action::SplitDown, "Cmd+Shift+D");
         bind(Action::NewTab, "Cmd+T");
         bind(Action::ClosePane, "Cmd+W");
+        bind(Action::ReopenTab, "Cmd+Shift+T");
         bind(Action::PopOut, "Cmd+Shift+P");
         bind(Action::SaveLayout, "Cmd+S");
         bind(Action::Settings, "Cmd+Comma");

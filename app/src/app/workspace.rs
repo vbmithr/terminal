@@ -154,10 +154,18 @@ pub enum LayoutOp {
     OpenFolder,
 }
 
+pub(super) struct ClosedTab {
+    pane: SavedPane,
+    dock: Node,
+}
+
+const CLOSED_TAB_LIMIT: usize = 20;
+
 /// Structural edits requested while drawing tab groups, applied afterwards.
 enum GroupCmd {
     Activate(PaneId),
     Close(PaneId),
+    ReopenClosed,
     Describe(PaneId, String),
     ChangeSecurity(PaneId),
     OpenDesScript,
@@ -611,11 +619,72 @@ impl TerminalApp {
     pub(super) fn close_pane(&mut self, id: PaneId) {
         let Some(i) = self.idx(id) else { return };
         let p = self.panes.remove(i);
+        if self.closed_tabs.len() == CLOSED_TAB_LIMIT {
+            self.closed_tabs.remove(0);
+        }
+        self.closed_tabs.push(ClosedTab {
+            pane: SavedPane { id, settings: p.kind.settings(), link: p.link, window: p.window },
+            dock: self.dock.clone(),
+        });
         self.dock.remove(id);
         self.worker.send(Request::Forget(id));
         self.preset = None;
         self.ensure_focus();
         self.status = format!("Closed {}", p.display_title());
+    }
+
+    pub(super) fn reopen_closed_tab(&mut self) {
+        let Some(ClosedTab { pane, mut dock }) = self.closed_tabs.pop() else {
+            self.status = "No recently closed tabs in this workspace".into();
+            return;
+        };
+        let id = self.new_pane(PaneKind::from_settings(pane.settings));
+        for closed in &mut self.closed_tabs {
+            closed.dock.replace(pane.id, id);
+        }
+        self.set_link(id, pane.link);
+        if let Some(window) = pane.window {
+            if let Some(restored) = self.pane_mut(id) {
+                restored.window = Some(window);
+            }
+        } else {
+            let mut after_close = dock.clone();
+            after_close.remove(pane.id);
+            for active in self.dock.visible() {
+                after_close.activate(active);
+                dock.activate(active);
+            }
+            if self.dock == after_close && dock.replace(pane.id, id) {
+                dock.activate(id);
+                self.dock = dock;
+            } else if let Some((path, index)) = self.reopen_tab_slot(&dock, pane.id) {
+                self.dock.insert_tab_at(&path, index, id);
+            } else {
+                self.dock_pane(id, self.focused_visible(), Zone::Center);
+            }
+        }
+        self.focus = id;
+        self.preset = None;
+        if let Some(index) = self.idx(id) {
+            self.status = format!("Reopened {}", self.panes[index].display_title());
+        }
+    }
+
+    fn reopen_tab_slot(&self, before: &Node, closed: PaneId) -> Option<(Vec<usize>, usize)> {
+        let path = before.find(closed)?;
+        let Node::Tabs { panes, .. } = before.get(&path)? else { return None };
+        let index = panes.iter().position(|pane| *pane == closed)?;
+        let neighbours = panes[..index].iter().rev().map(|pane| (*pane, 1))
+            .chain(panes[index + 1..].iter().map(|pane| (*pane, 0)));
+        for (neighbour, offset) in neighbours {
+            if let Some(path) = self.dock.find(neighbour)
+                && let Some(Node::Tabs { panes, .. }) = self.dock.get(&path)
+                && let Some(index) = panes.iter().position(|pane| *pane == neighbour)
+            {
+                return Some((path, index + offset));
+            }
+        }
+        None
     }
 
     pub(super) fn pop_out(&mut self, id: PaneId) {
@@ -1080,6 +1149,7 @@ impl TerminalApp {
     /// panes can never reach the new ones.
     pub(super) fn apply_doc(&mut self, mut doc: LayoutDoc) {
         doc.repair();
+        self.closed_tabs.clear();
         for p in std::mem::take(&mut self.panes) {
             self.worker.send(Request::Forget(p.id));
         }
@@ -1549,6 +1619,10 @@ impl TerminalApp {
                     }
                 });
             }
+            if ui.add_enabled(!self.closed_tabs.is_empty(), egui::Button::new("Reopen Closed Tab")).clicked() {
+                cmds.push(GroupCmd::ReopenClosed);
+                ui.close();
+            }
             tab_menu(ui, active, link, (g.active > 0, g.active + 1 < g.panes.len()), cmds);
         });
 
@@ -1729,6 +1803,7 @@ impl TerminalApp {
                     self.focus = id;
                 }
                 GroupCmd::Close(id) => self.close_pane(id),
+                GroupCmd::ReopenClosed => self.reopen_closed_tab(),
                 GroupCmd::ChangeSecurity(id) => self.open_security_picker(id),
                 GroupCmd::OpenDesScript => {
                     let path = super::des_script_path(&self.prefs.panels);
@@ -1903,6 +1978,49 @@ fn tab_menu(ui: &mut Ui, pid: PaneId, link: Option<Link>, can_move: (bool, bool)
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn reopen_command_restores_a_collapsed_split_and_link_group() {
+        let mut app = super::super::tests::test_app();
+        let kind = PaneKind::description("NVDA US Equity".into());
+        let closed = app.new_pane(kind);
+        let before = std::mem::take(&mut app.dock);
+        app.dock = Node::split_with(crate::dock::Dir::Row, vec![before, Node::leaf(closed)], vec![0.7, 0.3]);
+        app.set_link(closed, Some(Link::Blue));
+        app.focus = closed;
+        let mut expected = app.dock.clone();
+
+        app.execute("CLOSE");
+        assert!(!app.dock.contains(closed));
+        app.execute("REOPEN");
+
+        let reopened = app.focus;
+        assert_ne!(reopened, closed);
+        assert!(expected.replace(closed, reopened));
+        assert_eq!(app.dock, expected);
+        let pane = &app.panes[app.idx(reopened).unwrap()];
+        assert_eq!(pane.kind.symbol(), Some("NVDA US Equity"));
+        assert_eq!(pane.link, Some(Link::Blue));
+    }
+
+    #[test]
+    fn reopening_keeps_tabs_added_after_a_close() {
+        let mut app = super::super::tests::test_app();
+        let anchor = app.focus;
+        let closed = app.new_pane(PaneKind::description("NVDA US Equity".into()));
+        app.dock_pane(closed, Some(anchor), Zone::Center);
+        app.close_pane(closed);
+        let added = app.new_pane(PaneKind::description("MSFT US Equity".into()));
+        app.dock_pane(added, Some(anchor), Zone::Center);
+
+        app.execute("REOPEN");
+
+        let path = app.dock.find(anchor).unwrap();
+        let Some(Node::Tabs { panes, active }) = app.dock.get(&path) else { panic!("expected tab group") };
+        assert!(panes.contains(&added));
+        assert_eq!(panes[*active], app.focus);
+        assert_eq!(panes.iter().position(|pane| *pane == app.focus), panes.iter().position(|pane| *pane == anchor).map(|i| i + 1));
+    }
+
     #[test]
     fn change_security_menu_targets_the_tab_that_was_clicked() {
         let mut app = super::super::tests::test_app();
