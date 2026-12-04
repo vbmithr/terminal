@@ -726,11 +726,42 @@ fn request(
     decode(&response, adjusted)
 }
 
-/// `front_listings` for every listing it has.
+/// Read the full catalogue, using the cursor API when the legacy first page fills up.
 fn listing_rows(host: &str, port: u16) -> anyhow::Result<Vec<Listing>> {
     let request = Value::List(vec![Value::Sym(Sym::intern("front_listings")), Value::Null, Value::I64(LISTINGS_LIMIT)]);
     let response = answered(connect(host, port)?.send_sync_timeout(&request, TIMEOUT).context("Rayforce listings")?)?;
-    decode_listings(&response)
+    let mut listings = decode_listings(&response)?;
+    let page_limit = LISTINGS_LIMIT as usize;
+    if listings.len() < page_limit {
+        return Ok(listings);
+    }
+    let describe_request = Value::List(vec![Value::Sym(Sym::intern("front_describe"))]);
+    let response = answered(connect(host, port)?.send_sync_timeout(&describe_request, TIMEOUT).context("Rayforce listing capabilities")?)?;
+    let functions = texts(dict_get(&response, "functions")?, "functions")?;
+    if !functions.iter().any(|name| name == "front_listings_page") {
+        return Ok(listings);
+    }
+    loop {
+        let cursor = &listings.last().expect("full first page").id;
+        let request = Value::List(vec![
+            Value::Sym(Sym::intern("front_listings_page")),
+            Value::Null,
+            Value::I64(LISTINGS_LIMIT),
+            Value::Str(cursor.clone()),
+        ]);
+        let response = answered(connect(host, port)?.send_sync_timeout(&request, TIMEOUT).context("Rayforce listing page")?)?;
+        let page = decode_listings(&response)?;
+        anyhow::ensure!(
+            page.first().is_none_or(|first| first.id > *cursor)
+                && page.windows(2).all(|pair| pair[0].id < pair[1].id),
+            "Rayforce listing page did not advance"
+        );
+        let complete = page.len() < page_limit;
+        listings.extend(page);
+        if complete {
+            return Ok(listings);
+        }
+    }
 }
 
 fn decode_listings(table: &Value) -> anyhow::Result<Vec<Listing>> {
@@ -1374,6 +1405,32 @@ mod tests {
             std::thread::sleep(Duration::from_millis(50));
         }
         None
+    }
+
+    #[test]
+    fn listing_lookup_reads_past_a_full_first_page() {
+        let n = LISTINGS_LIMIT as usize;
+        let entries = (0..n).map(|_| q("EQ/A", "EQ", "A", "equity", "", "USD", "", "active", true))
+            .collect::<Vec<_>>();
+        let mut columns = qualified(&entries);
+        let ids = columns.iter_mut().find(|(name, _)| *name == "id").expect("listing id column");
+        ids.1 = Value::Strs((0..n).map(|i| format!("EQ/A{i:05}")).collect());
+        let first = Value::table(columns).unwrap();
+        let last = Value::table(qualified(&[q("EQ/Z", "EQ", "Z", "equity", "", "USD", "", "active", true)])).unwrap();
+        let capabilities = Value::Dict(
+            Box::new(syms(&["functions"])),
+            Box::new(Value::List(vec![syms(&["front_listings_page"])])),
+        );
+        let (port, server) = serve_many(vec![first, capabilities, last]);
+
+        let rows = listing_rows("127.0.0.1", port).unwrap();
+        assert_eq!(rows.len(), n + 1);
+        assert_eq!(rows.last().unwrap().id, "EQ/Z");
+        let requests = server.join().unwrap();
+        assert_eq!(requests[2], Value::List(vec![
+            Value::Sym(Sym::intern("front_listings_page")),
+            Value::Null, Value::I64(LISTINGS_LIMIT), Value::Str(format!("EQ/A{:05}", n - 1)),
+        ]));
     }
 
     /// Against a real engine, running the stub of the front. The stub checks the arguments it is

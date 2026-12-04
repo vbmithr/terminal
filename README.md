@@ -190,6 +190,8 @@ TR_PROVIDER=sample cargo run --release   # offline
 ```
 
 For the optional Rayforce chart history path, see [Local Rayforce chart history](services/rayforce/README.md).
+Terminal follows listing pages when the front advertises `front_listings_page`. Older fronts
+provide their single listing response.
 
 Desktop preferences and workspace settings are written to `prefs.toml` and
 `settings.toml`. Older JSON configuration files are ignored.
