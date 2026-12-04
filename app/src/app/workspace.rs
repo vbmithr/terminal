@@ -755,7 +755,7 @@ impl TerminalApp {
                     script.output = None;
                 }
             }
-            PaneKind::Description { symbol, fetched, preview_requested, preview, des_requested, des, .. } => {
+            PaneKind::Description { symbol, fetched, preview_requested, preview, des_requested, des, news, .. } => {
                 if *symbol != key {
                     *symbol = key.clone();
                     *fetched = None;
@@ -763,6 +763,7 @@ impl TerminalApp {
                     *preview = None;
                     *des_requested = None;
                     *des = None;
+                    *news = None;
                 }
             }
             PaneKind::Options(o) => {

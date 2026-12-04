@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use anyhow::Context as _;
 use rayforce_ipc::{Conn, ConnectOptions, Sym, Value, temporal};
 use tr_core::{AssetClass, Bar, Timeframe};
-use tr_data::{CurvePoint, OrderBook, Quote, SearchHit, YieldCurve, YieldCurves, pick_curves};
+use tr_data::{CurvePoint, NewsItem, OrderBook, Quote, SearchHit, YieldCurve, YieldCurves, pick_curves};
 
 /// How long one request may take, connect and handshake included.
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -635,6 +635,43 @@ impl History {
             Ok(Some(decode_book(&response, key)?))
         }).await.context("Rayforce book task")?
     }
+
+    pub async fn news(&self, symbol: Option<&str>) -> anyhow::Result<Option<Vec<NewsItem>>> {
+        if !self.supports("front_news").await? {
+            return Ok(None);
+        }
+        let security = symbol.map(tr_data::security);
+        let crypto_supported = self.supports("front_crypto_news").await?;
+        let base = security.as_ref().filter(|security| crypto_supported && security.class == AssetClass::Crypto)
+            .and_then(|security| security.pair().map(|(base, _)| base));
+        let request = match base {
+            Some(base) => {
+                let canonical = tr_core::Security::new(format!("{base}USD"), AssetClass::Crypto);
+                let name = canonical.name().and_then(|name| name.split_once(" / ")).map_or("", |(name, _)| name);
+                Value::List(vec![
+                    Value::Sym(Sym::intern("front_crypto_news")),
+                    Value::Str(base.to_owned()),
+                    Value::Str(name.to_owned()),
+                    Value::I64(25),
+                ])
+            }
+            None => Value::List(vec![
+                Value::Sym(Sym::intern("front_news")),
+                security.map_or(Value::Null, |security| Value::Str(security.ticker)),
+                Value::I64(25),
+            ]),
+        };
+        let (host, port) = (self.host.clone(), self.port);
+        tokio::task::spawn_blocking(move || {
+            let response = answered(connect(&host, port)?.send_sync_timeout(&request, TIMEOUT).context("Rayforce news")?)?;
+            Ok(Some(decode_news(&response)?))
+        }).await.context("Rayforce news task")?
+    }
+
+    pub fn knows_news(&self) -> bool {
+        self.functions.lock().expect("front functions lock").as_ref()
+            .is_some_and(|(_, functions)| functions.iter().any(|function| function == "front_news"))
+    }
 }
 
 fn decode_book(table: &Value, symbol: String) -> anyhow::Result<OrderBook> {
@@ -655,6 +692,28 @@ fn decode_book(table: &Value, symbol: String) -> anyhow::Result<OrderBook> {
     book.bids.sort_by(|a, b| b.0.total_cmp(&a.0));
     book.asks.sort_by(|a, b| a.0.total_cmp(&b.0));
     Ok(book)
+}
+
+fn decode_news(table: &Value) -> anyhow::Result<Vec<NewsItem>> {
+    let titles = texts(column(table, "title")?, "title")?;
+    let publishers = texts(column(table, "publisher")?, "publisher")?;
+    let links = texts(column(table, "link")?, "link")?;
+    let symbols = texts(column(table, "symbols")?, "symbols")?;
+    let Value::I64s(published) = column(table, "published")? else {
+        anyhow::bail!("Rayforce news publication times must be integers");
+    };
+    anyhow::ensure!(
+        [publishers.len(), links.len(), symbols.len(), published.len()].iter().all(|&len| len == titles.len()),
+        "Rayforce news columns differ in length"
+    );
+    Ok(titles.into_iter().zip(publishers).zip(links).zip(published).zip(symbols)
+        .map(|((((title, publisher), link), &ts), symbols)| NewsItem {
+            title,
+            publisher,
+            link,
+            ts,
+            tickers: symbols.split(',').filter(|ticker| !ticker.is_empty()).map(str::to_owned).collect(),
+        }).collect())
 }
 
 /// The resolution argument: a timespan, or the calendar buckets `'week` and `'month`, which the

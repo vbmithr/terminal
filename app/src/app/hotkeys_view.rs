@@ -373,7 +373,7 @@ impl TerminalApp {
             para(
                 ui,
                 "Crypto: Rayforce where covered · Treasuries and front-listed US equity quotes: Rayforce · \
-                 Other market data: Yahoo where available · News: Yahoo (none for crypto) · \
+                 Other market data: Yahoo where available · News: Rayforce when enabled · \
                  Congress: Senate eFD and House Clerk. TR_PROVIDER=sample runs offline.",
             );
             ui.add_space(dp(12.0));

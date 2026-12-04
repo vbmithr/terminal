@@ -358,11 +358,6 @@ pub trait MarketData: Send + Sync {
         Ok(Vec::new())
     }
 
-    /// Recent headlines for a market key, or general market news for `None`.
-    async fn news(&self, _symbol: Option<&str>) -> Result<Vec<NewsItem>> {
-        Ok(Vec::new())
-    }
-
     /// Option chain for one expiration (`None` = nearest).
     async fn options(&self, symbol: &str, _expiration: Option<i64>) -> Result<OptionChain> {
         anyhow::bail!("no options data for {symbol}")
@@ -441,10 +436,6 @@ impl<P: MarketData> MarketData for Fallback<P> {
 
     async fn search(&self, query: &str) -> Result<Vec<SearchHit>> {
         self.primary.search(query).await
-    }
-
-    async fn news(&self, symbol: Option<&str>) -> Result<Vec<NewsItem>> {
-        self.primary.news(symbol).await
     }
 
     async fn options(&self, symbol: &str, expiration: Option<i64>) -> Result<OptionChain> {

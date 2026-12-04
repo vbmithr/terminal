@@ -20,6 +20,7 @@ fn description(
     des: Option<&Result<DesPresentation, String>>,
     reload_error: Option<&str>,
     preview: Option<&DailyPreview>,
+    news: Option<&super::NewsPane>,
 ) -> Vec<Action> {
     let security = tr_data::security(symbol);
     let mut actions = Vec::new();
@@ -81,6 +82,27 @@ fn description(
                 DesBlock::QuarterlySources => {
                     if let Ok(Some(profile)) = &presentation.profile {
                         des_quarterly_sources(ui, profile);
+                    }
+                }
+                DesBlock::News { title, limit } => {
+                    ui.separator();
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(title).strong());
+                        if ui.small_button("Open CN").clicked() {
+                            actions.push(Action::Command(format!("{symbol} CN")));
+                        }
+                    });
+                    match news {
+                        None => { ui.label(RichText::new("Loading headlines…").color(muted())); }
+                        Some(news) if news.items.is_empty() => {
+                            let status = if news.loading { "Loading headlines…" } else { "No headlines" };
+                            if let Some(error) = &news.error {
+                                ui.label(RichText::new("News unavailable").color(muted())).on_hover_text(error);
+                            } else {
+                                ui.label(RichText::new(status).color(muted()));
+                            }
+                        }
+                        Some(news) => news_rows(ui, &news.items[..news.items.len().min(*limit)]),
                     }
                 }
                 DesBlock::Functions => {
@@ -374,8 +396,7 @@ impl TerminalApp {
                 }
             }
             PaneKind::News(n) => {
-                let offline = self.provider.eq_ignore_ascii_case("sample");
-                if let Some(refresh) = news(ui, n, offline) {
+                if let Some(refresh) = news(ui, n) {
                     n.fetched = None;
                     n.loading = refresh;
                 }
@@ -402,10 +423,10 @@ impl TerminalApp {
                     None => { ui.label(RichText::new("Loading script data…").color(muted())); }
                 }
             }
-            PaneKind::Description { symbol, des, des_reload_error, preview, .. } => {
+            PaneKind::Description { symbol, des, des_reload_error, preview, news, .. } => {
                 actions.extend(description(
                     ui, symbol, self.worker.cached_listing(symbol), self.quotes.get(symbol), des.as_deref(),
-                    des_reload_error.as_deref(), preview.as_ref(),
+                    des_reload_error.as_deref(), preview.as_ref(), news.as_deref(),
                 ));
             }
             PaneKind::Options(o) => {
@@ -529,7 +550,7 @@ impl TerminalApp {
 }
 
 /// Headlines list. Returns `Some(_)` when a refresh was requested.
-fn news(ui: &mut Ui, n: &mut super::NewsPane, offline: bool) -> Option<bool> {
+fn news(ui: &mut Ui, n: &mut super::NewsPane) -> Option<bool> {
     let mut refresh = None;
     ui.horizontal_wrapped(|ui| {
         let title = match &n.symbol {
@@ -552,57 +573,53 @@ fn news(ui: &mut Ui, n: &mut super::NewsPane, offline: bool) -> Option<bool> {
     ui.add_space(2.0);
     if let Some(e) = &n.error {
         ui.label(RichText::new(format!("Could not load news: {e}")).font(ui_font(12.0)).color(theme::down()));
+    } else if n.items.is_empty() && !n.loading {
+        ui.label(RichText::new("No headlines available.").font(ui_font(12.0)).color(muted()));
     }
-    if n.items.is_empty() && !n.loading {
-        let msg = if offline {
-            "No headlines in offline sample mode (TR_PROVIDER=sample)."
-        } else {
-            "No headlines for this security right now."
-        };
-        ui.label(RichText::new(msg).font(ui_font(12.0)).color(muted()));
-    }
-    let now = chrono::Utc::now().timestamp();
-    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-        let w = ui.available_width();
-        for item in &n.items {
-            let age = (now - item.ts).max(0);
-            let when = if age < 3600 {
-                format!("{}m", age / 60)
-            } else if age < 86_400 {
-                format!("{}h", age / 3600)
-            } else {
-                chrono::DateTime::from_timestamp(item.ts, 0).map(|d| d.format("%b %d").to_string()).unwrap_or_default()
-            };
-            let title = ui.painter().layout(item.title.clone(), ui_font(13.0), text(), (w - 70.0).max(80.0));
-            let h = title.size().y + dp(20.0);
-            let (r, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
-            widgets::hover_wash(ui, r, &resp, false);
-            let p = ui.painter();
-            p.text(pos2(r.left() + 6.0, r.top() + 4.0), Align2::LEFT_TOP, &when, mono(11.0), amber());
-            let tpos = pos2(r.left() + 60.0, r.top() + 3.0);
-            let th = title.size().y;
-            p.galley(tpos, title, text());
-            p.text(pos2(tpos.x, tpos.y + th + 2.0), Align2::LEFT_TOP, &item.publisher, ui_font(11.0), muted());
-            if resp.hovered() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            }
-            if resp.clicked() {
-                ui.ctx().open_url(egui::OpenUrl::new_tab(&item.link));
-            }
-            resp.on_hover_text(&item.link).context_menu(|ui| {
-                if ui.button("Open in Browser").clicked() {
-                    ui.ctx().open_url(egui::OpenUrl::new_tab(&item.link));
-                    ui.close();
-                }
-                if ui.button("Copy Link").clicked() {
-                    ui.ctx().copy_text(item.link.clone());
-                    ui.close();
-                }
-            });
-            p.hline(r.x_range(), r.bottom(), Stroke::new(1.0, theme::border()));
-        }
-    });
+    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| news_rows(ui, &n.items));
     refresh
+}
+
+fn news_rows(ui: &mut Ui, items: &[tr_data::NewsItem]) {
+    let now = chrono::Utc::now().timestamp();
+    let w = ui.available_width();
+    for item in items {
+        let age = (now - item.ts).max(0);
+        let when = if age < 3600 {
+            format!("{}m", age / 60)
+        } else if age < 86_400 {
+            format!("{}h", age / 3600)
+        } else {
+            chrono::DateTime::from_timestamp(item.ts, 0).map(|d| d.format("%b %d").to_string()).unwrap_or_default()
+        };
+        let title = ui.painter().layout(item.title.clone(), ui_font(13.0), text(), (w - 70.0).max(80.0));
+        let h = title.size().y + dp(20.0);
+        let (r, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
+        widgets::hover_wash(ui, r, &resp, false);
+        let p = ui.painter();
+        p.text(pos2(r.left() + 6.0, r.top() + 4.0), Align2::LEFT_TOP, &when, mono(11.0), amber());
+        let tpos = pos2(r.left() + 60.0, r.top() + 3.0);
+        let th = title.size().y;
+        p.galley(tpos, title, text());
+        p.text(pos2(tpos.x, tpos.y + th + 2.0), Align2::LEFT_TOP, &item.publisher, ui_font(11.0), muted());
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if resp.clicked() {
+            ui.ctx().open_url(egui::OpenUrl::new_tab(&item.link));
+        }
+        resp.on_hover_text(&item.link).context_menu(|ui| {
+            if ui.button("Open in Browser").clicked() {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(&item.link));
+                ui.close();
+            }
+            if ui.button("Copy Link").clicked() {
+                ui.ctx().copy_text(item.link.clone());
+                ui.close();
+            }
+        });
+        p.hline(r.x_range(), r.bottom(), Stroke::new(1.0, theme::border()));
+    }
 }
 
 /// Bucket sizes offered for a book around `mid`: raw plus three decades of the price scale.

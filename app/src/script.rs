@@ -313,6 +313,7 @@ pub enum DesBlock {
     Quote(Vec<String>),
     Listing { title: String, fields: Vec<(String, String)> },
     PricePreview,
+    News { title: String, limit: usize },
     IssuerSources,
     QuarterlySources,
     Functions,
@@ -461,6 +462,15 @@ fn des_block(value: Dynamic) -> Result<DesBlock> {
             DesBlock::Listing { title, fields }
         }
         "price_preview" => DesBlock::PricePreview,
+        "news" => {
+            let title = block.remove("title").map(des_text).transpose()?.unwrap_or_else(|| "News".into());
+            let limit = block.remove("limit").map(|value| {
+                let limit = value.as_int().map_err(|_| anyhow::anyhow!("news limit must be an integer"))?;
+                ensure!((1..=25).contains(&limit), "news limit must be from 1 to 25");
+                Ok::<_, anyhow::Error>(limit as usize)
+            }).transpose()?.unwrap_or(5);
+            DesBlock::News { title, limit }
+        }
         "issuer_sources" => DesBlock::IssuerSources,
         "quarterly_sources" => DesBlock::QuarterlySources,
         "functions" => DesBlock::Functions,
@@ -615,6 +625,7 @@ mod tests {
             DesBlock::Section(quarterly),
             DesBlock::QuarterlySources,
             DesBlock::IssuerSources,
+            DesBlock::News { limit: 5, .. },
             DesBlock::Functions,
         ] = sections.as_slice()
         else {
@@ -662,17 +673,23 @@ mod tests {
         let custom = r#"
             if issuer == () && annual.is_empty() {
                 [#{ widget: "price_preview" }, #{ title: symbol, lines: [asset_class] },
-                 #{ widget: "quote", fields: ["snapshot", "price"] }]
+                 #{ widget: "quote", fields: ["snapshot", "price"] },
+                 #{ widget: "news", title: "Headlines", limit: 3 }]
             } else {
                 []
             }
         "#;
         let sections = describe(custom, "BTCUSD Curncy", &Ok(None), None).unwrap();
-        let [DesBlock::PricePreview, DesBlock::Section(section), DesBlock::Quote(fields)] = sections.as_slice() else {
+        let [DesBlock::PricePreview, DesBlock::Section(section), DesBlock::Quote(fields), DesBlock::News { title, limit }] =
+            sections.as_slice()
+        else {
             panic!("unexpected custom DES layout: {sections:?}");
         };
         assert_eq!(section.title, "BTCUSD Curncy");
         assert_eq!(fields, &["snapshot", "price"]);
+        assert_eq!((title.as_str(), *limit), ("Headlines", 3));
+        let bad_news = r#"[#{ widget: "news", limit: 26 }]"#;
+        assert!(describe(bad_news, "BTCUSD Curncy", &Ok(None), None).is_err());
         let bad = r#"[#{ widget: "listing", title: "Listing", fields: [["unknown", "Label"]] }]"#;
         assert!(describe(bad, "BTCUSD Curncy", &Ok(None), None).is_err());
 
@@ -688,6 +705,7 @@ mod tests {
                 DesBlock::PricePreview,
                 DesBlock::Listing { .. },
                 DesBlock::IssuerSources,
+                DesBlock::News { limit: 5, .. },
                 DesBlock::Functions
             ]
         ));

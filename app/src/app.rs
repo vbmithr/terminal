@@ -99,6 +99,7 @@ pub enum PaneKind {
         des_reload_error: Option<String>,
         des_source: Option<Arc<crate::script::DesSource>>,
         des: Option<Box<Result<crate::script::DesPresentation, String>>>,
+        news: Option<Box<NewsPane>>,
     },
     Script(Box<crate::script::ScriptPane>),
     Settings,
@@ -172,6 +173,20 @@ impl NewsPane {
     pub fn new(symbol: Option<String>) -> Self {
         Self { symbol, items: Vec::new(), error: None, loading: true, fetched: None }
     }
+
+    fn accept(&mut self, symbol: Option<String>, items: Result<Vec<NewsItem>, String>) {
+        if self.symbol != symbol {
+            return;
+        }
+        self.loading = false;
+        match items {
+            Ok(items) => {
+                self.items = items;
+                self.error = None;
+            }
+            Err(error) => self.error = Some(error),
+        }
+    }
 }
 
 pub struct BookPane {
@@ -214,6 +229,7 @@ impl PaneKind {
             des_reload_error: None,
             des_source: None,
             des: None,
+            news: None,
         }
     }
 
@@ -1260,17 +1276,12 @@ impl TerminalApp {
                     }
                 }
                 Response::News { pane, symbol, items } => {
-                    if let Some(p) = self.panes.iter_mut().find(|p| p.id == pane)
-                        && let PaneKind::News(n) = &mut p.kind
-                        && n.symbol == symbol
-                    {
-                        n.loading = false;
-                        match items {
-                            Ok(items) => {
-                                n.items = items;
-                                n.error = None;
+                    if let Some(p) = self.panes.iter_mut().find(|p| p.id == pane) {
+                        match &mut p.kind {
+                            PaneKind::News(news) | PaneKind::Description { news: Some(news), .. } => {
+                                news.accept(symbol, items);
                             }
-                            Err(e) => n.error = Some(e),
+                            _ => {}
                         }
                     }
                 }
@@ -1697,11 +1708,12 @@ impl TerminalApp {
             self.worker.send(Request::YieldCurves);
             self.last_curve = Some(Instant::now());
         }
-        // News every 5 minutes and order books about twice a second, while visible.
+        let news_interval = self.worker.news_poll_interval();
+        // Poll news and order books while their panels are visible.
         for &i in &visible {
             let p = &mut self.panes[i];
             match &mut p.kind {
-                PaneKind::News(n) if n.fetched.is_none_or(|t| t.elapsed() > Duration::from_secs(300)) => {
+                PaneKind::News(n) if n.fetched.is_none_or(|t| t.elapsed() >= news_interval) => {
                     n.fetched = Some(Instant::now());
                     self.worker.send(Request::News { pane: p.id, symbol: n.symbol.clone() });
                 }
@@ -1711,7 +1723,7 @@ impl TerminalApp {
                         pane: p.id, symbol: script.symbol.clone(), source: script.source.clone(),
                     });
                 }
-                PaneKind::Description { symbol, fetched, preview_requested, preview, des_requested, des_reload, des_source, .. } => {
+                PaneKind::Description { symbol, fetched, preview_requested, preview, des_requested, des_reload, des_source, des, news, .. } => {
                     if fetched.is_none_or(|t| t.elapsed() > Duration::from_secs(20)) {
                         *fetched = Some(Instant::now());
                         self.worker.send(Request::Quotes(vec![symbol.clone()]));
@@ -1735,6 +1747,15 @@ impl TerminalApp {
                             cached: des_source.clone(),
                             preview: cached_preview,
                         });
+                    }
+                    if let Some(Ok(presentation)) = des.as_deref()
+                        && presentation.sections.iter().any(|block| matches!(block, crate::script::DesBlock::News { .. }))
+                    {
+                        let news = news.get_or_insert_with(|| Box::new(NewsPane::new(Some(symbol.clone()))));
+                        if news.fetched.is_none_or(|t| t.elapsed() >= news_interval) {
+                            news.fetched = Some(Instant::now());
+                            self.worker.send(Request::News { pane: p.id, symbol: news.symbol.clone() });
+                        }
                     }
                 }
                 PaneKind::Options(o) if o.fetched.is_none_or(|t| t.elapsed() > Duration::from_secs(30)) => {

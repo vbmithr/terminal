@@ -65,7 +65,7 @@ How facts are marked:
 
 | Area | Today | Code |
 |---|---|---|
-| Provider trait | `MarketData` (async): `history`, `quotes`, `live`, `search`, `news`, `options`, `order_book`, `yield_curves`. Wrapped in `Fallback`, which serves sample data on error. | `crates/data/src/lib.rs` |
+| Provider trait | `MarketData` (async): `history`, `quotes`, `live`, `search`, `options`, `order_book`, `yield_curves`. Wrapped in `Fallback`, which serves sample data on error. The worker reads news from Rayforce. | `crates/data/src/lib.rs` |
 | Keys | Bloomberg-style market keys from `Security { ticker, class }`: `AAPL US Equity`, `BTCUSD Curncy`, `SPX Index`, `CL1 Comdty`, `US10Y Govt`. `AssetClass` has Equity, Etf, Index, Fx, Crypto, Govt and Cmdty. The yellow keys are Equity, Index, Curncy, Govt and Comdty. | `crates/core/src/security.rs`, `catalog.rs` |
 | Data types | `Bar {ts, open, high, low, close, volume}` (ts is the open time in Unix seconds), `Series`, `Timeframe` (M1 to MN1), `Quote {symbol,last,prev_close,ts,spark}`, `OrderBook {bids,asks,source,simulated}`, `OptionChain`, `YieldCurves`, `NewsItem`, `SearchHit`. All of them derive serde. | `crates/core/src/bar.rs`, `timeframe.rs`, `crates/data/src/lib.rs` |
 | Live data | `LiveFeed = mpsc::Receiver<Bar>` holds the latest state of the forming bar. Only the offline sample provider fills it; the HTTP sources are polled, and the websocket client that streamed Binance klines and Coinbase tickers has been removed in favour of live ticks over the Rayforce IPC feed. | `crates/data/src/sample.rs`, `crates/data/src/lib.rs` |

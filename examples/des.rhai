@@ -209,5 +209,6 @@ if quarterly.len > 0 {
     sections.push(#{ widget: "quarterly_sources" });
 }
 sections.push(#{ widget: "issuer_sources" });
+sections.push(#{ widget: "news", title: "Recent news", limit: 5 });
 sections.push(#{ widget: "functions" });
 sections

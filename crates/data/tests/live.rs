@@ -70,16 +70,6 @@ mod markets {
     }
 
     #[tokio::test]
-    #[ignore = "network"]
-    async fn yahoo_news() {
-        let m = m();
-        for key in [Some("AAPL US Equity"), None] {
-            let n = m.news(key).await.unwrap();
-            assert!(!n.is_empty(), "news for {key:?}");
-        }
-    }
-
-    #[tokio::test]
     async fn uncovered_crypto_does_not_use_a_builtin_feed() {
         let markets = m();
         let key = "BTCUSD Curncy";

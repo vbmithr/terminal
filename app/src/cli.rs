@@ -29,6 +29,7 @@ const USAGE: &str = "usage: terminal cli <command> [args]
   curve                        the Treasury curve now, a month and a year ago, and the source it came from
   listings [query]             what the Rayforce front lists, with coverage
   describe                     what the Rayforce front says it is, and whether its upstreams answer
+  news [symbol]                headlines from the Rayforce front
   book <key> [depth]           order-book levels from the Rayforce front
 
 The Rayforce commands need `data.rayforce` in prefs.toml.";
@@ -106,6 +107,7 @@ async fn run(args: &[String]) -> Result<String> {
         return Err(Usage("missing command".into()).into());
     };
     match name.as_str() {
+        "news" => news(rest).await,
         "book" => book(rest).await,
         "help" | "--help" | "-h" => Ok(format!("{USAGE}\n")),
         "config" => Ok(config_report()),
@@ -138,6 +140,22 @@ async fn book(args: &[String]) -> Result<String> {
         }
     }
     Ok(out)
+}
+
+async fn news(args: &[String]) -> Result<String> {
+    let ticker = match args {
+        [] => None,
+        [input] => Some(input.as_str()),
+        _ => return Err(Usage("news takes one optional symbol".into()).into()),
+    };
+    let history = crate::rayforce_history::History::configured()?.context("Rayforce front is not configured")?;
+    let items = history.news(ticker).await?.context("the front does not serve news")?;
+    if items.is_empty() {
+        return Ok("No headlines\n".into());
+    }
+    Ok(items.into_iter().map(|item| format!(
+        "{}  {}  {}\n  {}\n", clock(item.ts), item.publisher, item.title, item.link
+    )).collect())
 }
 
 // ---- what the Rayforce front says (the only part that needs the client) ---------------------

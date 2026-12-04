@@ -80,7 +80,8 @@ gets the native title bar with traffic lights, window vibrancy behind the sideba
   strikes; offline mode shows a flagged simulated chain.
 - **Markets** — `WEI` world markets (Americas/EMEA/Asia-Pacific indices, futures, Treasuries, FX,
   crypto and commodities with sparklines), `GC` US Treasury yield curve (now vs 1M and 1Y ago,
-  2s10s / 3m10y / 5s30s), **news** (`AAPL CN`; Yahoo headlines, none for crypto) and
+  2s10s / 3m10y / 5s30s), **news** (`CN` or `AAPL CN`; requires a news-enabled Rayforce front.
+  Visible panels refresh every 15 seconds, and crypto spot headlines follow the pair's base asset) and
   **order book** depth (`BTCUSDT BIN Curncy OB 50` or `ETHUSDT BIN Curncy OB 50` through the
   Rayforce front). Other crypto listings require front coverage for live depth.
 - **Market data behind a trait** (`tr_data::MarketData`), routed per asset class to free sources:
@@ -366,6 +367,7 @@ to change the layout:
 | `security` | Security name and symbol |
 | `quote` | `fields` array drawn in order from `"price"`, `"snapshot"`, and `"details"` |
 | `price_preview` | Daily preview with click-through to GP |
+| `news` | The current security’s Rayforce headlines. Optional `title` (default `"News"`) and `limit` (1–25, default 5). |
 | `listing` | Text `title` and an ordered `fields` array of `[key, label]` pairs, as shown in the bundled script |
 | `issuer_sources` | SEC filing, issuer website, and profile refresh time |
 | `quarterly_sources` | SEC filing links for calculated quarter values |

@@ -16,7 +16,7 @@ use async_trait::async_trait;
 use tr_core::{AssetClass, Bar, Security, Timeframe, catalog};
 
 use crate::yahoo::{YahooProvider, yahoo_symbol};
-use crate::{MarketData, NewsItem, OptionChain, Quote, SearchHit, YieldCurves, perp_unsupported, security};
+use crate::{MarketData, OptionChain, Quote, SearchHit, YieldCurves, perp_unsupported, security};
 
 pub struct Markets {
     yahoo: YahooProvider,
@@ -84,24 +84,6 @@ impl MarketData for Markets {
 
     async fn search(&self, query: &str) -> Result<Vec<SearchHit>> {
         self.yahoo.search(query).await
-    }
-
-    async fn news(&self, symbol: Option<&str>) -> Result<Vec<NewsItem>> {
-        let q = match symbol.map(security) {
-            Some(sec) => match sec.class {
-                // Yahoo has no crypto headlines, and there is no other built-in source: none.
-                AssetClass::Crypto => return Ok(Vec::new()),
-                // A linked perp shares its underlying's headlines.
-                AssetClass::Perp => match tr_core::perps::link_for(&sec.ticker) {
-                    Some(l) => yahoo_symbol(&security(l.underlying)),
-                    None => return Ok(Vec::new()),
-                },
-                AssetClass::Govt => catalog::by_security(&sec).and_then(|l| l.yahoo).unwrap_or("^TNX").to_string(),
-                _ => yahoo_symbol(&sec),
-            },
-            None => "stock market".into(),
-        };
-        self.yahoo.news(&q).await
     }
 
     /// Listed options on US equities, ETFs and indices (Yahoo).

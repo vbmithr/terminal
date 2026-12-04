@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
+use anyhow::Context as _;
 use tokio::sync::Mutex;
 use tr_chart::gpu::{LineKind, LineRef};
 use tr_chart::scene::{Overlay, SeriesGpu, line_ref, marker_ref};
@@ -331,6 +332,11 @@ impl Shared {
             .map_err(|error| format!("{error:#}"))
     }
 
+    async fn news(&self, symbol: Option<&str>) -> anyhow::Result<Vec<tr_data::NewsItem>> {
+        let history = self.rayforce.as_ref().context("Configure a Rayforce front to load news")?;
+        history.news(symbol).await?.context("The Rayforce front does not serve news")
+    }
+
     async fn order_book(&self, symbol: &str, depth: usize) -> anyhow::Result<tr_data::OrderBook> {
         if let Some(history) = &self.rayforce
             && let Some(book) = history.order_book(symbol, depth).await?
@@ -454,6 +460,11 @@ fn xdg_dir(var: &str, default: PathBuf) -> PathBuf {
 }
 
 impl Worker {
+    pub fn news_poll_interval(&self) -> Duration {
+        let front = self.rayforce.as_ref().is_some_and(|history| history.knows_news());
+        Duration::from_secs(if front { 15 } else { 300 })
+    }
+
     pub fn spawn(ctx: egui::Context, provider: Provider) -> anyhow::Result<Self> {
         #[cfg(feature = "congress")]
         let db = {
@@ -845,7 +856,7 @@ async fn handle(s: &Arc<Shared>, req: Request) {
             s.send(Response::Options { pane, symbol, chain });
         }
         Request::News { pane, symbol } => {
-            let items = s.provider.news(symbol.as_deref()).await.map_err(|e| format!("{e:#}"));
+            let items = s.news(symbol.as_deref()).await.map_err(|e| format!("{e:#}"));
             s.send(Response::News { pane, symbol, items });
         }
         Request::OrderBook { pane, symbol, depth, ask } => {
