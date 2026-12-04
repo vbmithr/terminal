@@ -263,14 +263,15 @@ Each phase is shippable and names what it lets us delete.
    in every symbol, left as a gap, nothing synthesized).
    *Left:* get the archive current (a reconstruction run past 2026-11-13, then `append.sh` daily via
    the documented timer, not installed), BIN spot and more symbols (a database per venue and
-   resolution, built with `replay.sh`), and only then the Rust Binance and Coinbase history
-   adapters, whose keys (`BTCUSD Curncy`) must first map to front listings.
+   resolution, built with `replay.sh`). Crypto candles now require front coverage for the venue,
+   symbol and timeframe.
 3. **Quotes.** A batch `front_quotes` with last, previous close and per-field staleness, first
    from bars and then from `quotes.rfl`. Removes crypto quotes.
 4. **Live.** A push channel from the tickerplant through the front for the open chart's
    current bar. Needs the live stack running. The adapters had none, so nothing is removed.
-5. **Order books.** `front_book` over `book.rfl`. After this all crypto is front-only and
-   `crypto.rs`, Coinbase and the web crypto adapter can be deleted.
+5. **Order books.** Arjuna serves BTCUSDT and ETHUSDT on BIN through `front_book` over
+   `book.rfl`. Terminal’s direct Binance and Coinbase REST adapter has been removed.
+   Saved panes for uncovered listings need a covered listing to show live data.
 6. **Non-crypto.** Vendor adapters move server-side as scheduled loaders that write the same
    layout under new venue codes, so Terminal never calls a vendor. Order: the Treasury curve
    (small, official), then daily FX, indices and commodities, then equities; options and news

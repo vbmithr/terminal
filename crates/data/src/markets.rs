@@ -1,8 +1,8 @@
-//! Routes market keys to the free source for each asset class.
+//! Routes built-in market data requests.
 //!
 //! | class | history | quotes |
 //! |---|---|---|
-//! | Crypto | Binance klines (Coinbase fallback) | Binance 24h ticker |
+//! | Crypto | Rayforce front | Rayforce front |
 //! | Govt | the Rayforce front (daily and wider); Yahoo `^TNX` etc. intraday | the Rayforce front |
 //! | Equity/ETF | Yahoo | Yahoo spark |
 //! | FX/Index/Comdty | Yahoo (`EURUSD=X`, `^GSPC`, `CL=F`) | Yahoo spark |
@@ -11,34 +11,27 @@
 //! No source streams: live ticks will arrive over IPC from the Rayforce service.
 //! HIP-3 perps have no built-in provider.
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, bail};
 use async_trait::async_trait;
 use tr_core::{AssetClass, Bar, Security, Timeframe, catalog};
 
-use crate::crypto::CryptoProvider;
 use crate::yahoo::{YahooProvider, yahoo_symbol};
-use crate::{MarketData, NewsItem, OptionChain, OrderBook, Quote, SearchHit, YieldCurves, perp_unsupported, security};
+use crate::{MarketData, NewsItem, OptionChain, Quote, SearchHit, YieldCurves, perp_unsupported, security};
 
 pub struct Markets {
     yahoo: YahooProvider,
-    crypto: CryptoProvider,
-    name: String,
 }
 
 impl Markets {
     pub fn new() -> Result<Self> {
-        Ok(Self {
-            yahoo: YahooProvider::new()?,
-            crypto: CryptoProvider::new()?,
-            name: "yahoo+binance".to_string(),
-        })
+        Ok(Self { yahoo: YahooProvider::new()? })
     }
 }
 
 #[async_trait]
 impl MarketData for Markets {
     fn name(&self) -> &str {
-        &self.name
+        "yahoo"
     }
 
     async fn history(&self, symbol: &str, tf: Timeframe, end: Option<i64>, limit: usize) -> Result<Vec<Bar>> {
@@ -51,15 +44,12 @@ impl MarketData for Markets {
         let sec = security(symbol);
         let bars = match sec.class {
             AssetClass::Perp => Err(perp_unsupported(symbol)),
-            AssetClass::Crypto => return self.crypto.sourced_history(&sec, tf, end, limit).await,
             AssetClass::Govt if tf.is_intraday() => match catalog::by_security(&sec).and_then(|l| l.yahoo) {
                 Some(y) => self.yahoo.history(y, tf, end, limit).await,
                 None => bail!("intraday yields are not available for {}; use D, W or M", sec.ticker),
             },
-            // Treasury yields come from the Rayforce front (a `Govt` key it lists is its to serve): no
-            // built-in provider has the daily par curve, and a front that is not configured, or does not
-            // list this tenor, is said so, not answered with another source's number.
-            AssetClass::Govt => bail!(
+            // The front supplies crypto candles and daily or wider Treasury yields.
+            AssetClass::Crypto | AssetClass::Govt => bail!(
                 "{} is served by the Rayforce front (data.rayforce in prefs.toml), which is not configured or does not list it",
                 sec.key()
             ),
@@ -69,48 +59,27 @@ impl MarketData for Markets {
     }
 
     async fn quotes(&self, symbols: &[String]) -> Result<Vec<Quote>> {
-        let (mut crypto, mut other) = (Vec::new(), Vec::new());
-        for key in symbols {
-            let sec = security(key);
-            match sec.class {
-                // A perpetual has no quote here, and a Treasury yield's is the Rayforce front's.
-                AssetClass::Perp | AssetClass::Govt => {}
-                AssetClass::Crypto => crypto.push((key.clone(), sec)),
-                _ => other.push((key.clone(), sec)),
-            }
-        }
-        let (c, y) = tokio::join!(
-            async { if crypto.is_empty() { Ok(vec![]) } else { self.crypto.quotes(&crypto).await } },
-            async {
-                if other.is_empty() {
-                    return Ok(vec![]);
+        let listings: Vec<_> = symbols
+            .iter()
+            .filter_map(|key| {
+                let sec = security(key);
+                match sec.class {
+                    AssetClass::Crypto | AssetClass::Perp | AssetClass::Govt => None,
+                    _ => Some((key, yahoo_symbol(&sec))),
                 }
-                let ys: Vec<String> = other.iter().map(|(_, s)| yahoo_symbol(s)).collect();
-                let quotes = self.yahoo.quotes(&ys).await?;
-                // Map Yahoo symbols back to the caller's market keys.
-                Ok::<_, anyhow::Error>(
-                    other
-                        .iter()
-                        .zip(&ys)
-                        .filter_map(|((key, _), y)| {
-                            quotes.iter().find(|q| &q.symbol == y).map(|q| Quote { symbol: key.clone(), ..q.clone() })
-                        })
-                        .collect(),
-                )
-            }
-        );
-        let mut out = Vec::new();
-        let mut errors = Vec::new();
-        for r in [c, y] {
-            match r {
-                Ok(q) => out.extend(q),
-                Err(e) => errors.push(format!("{e:#}")),
-            }
+            })
+            .collect();
+        if listings.is_empty() {
+            return Ok(Vec::new());
         }
-        if out.is_empty() && !errors.is_empty() {
-            return Err(anyhow!(errors.join("; ")));
-        }
-        Ok(out)
+        let yahoo_symbols: Vec<_> = listings.iter().map(|(_, symbol)| symbol.clone()).collect();
+        let quotes = self.yahoo.quotes(&yahoo_symbols).await?;
+        Ok(listings
+            .into_iter()
+            .filter_map(|(key, symbol)| {
+                quotes.iter().find(|q| q.symbol == symbol).map(|q| Quote { symbol: key.clone(), ..q.clone() })
+            })
+            .collect())
     }
 
     async fn search(&self, query: &str) -> Result<Vec<SearchHit>> {
@@ -149,12 +118,12 @@ impl MarketData for Markets {
         }
     }
 
-    async fn order_book(&self, symbol: &str, depth: usize) -> Result<OrderBook> {
+    async fn order_book(&self, symbol: &str, _depth: usize) -> Result<crate::OrderBook> {
         let sec = security(symbol);
-        match sec.class {
-            AssetClass::Crypto => self.crypto.order_book(symbol, &sec, depth).await,
-            _ => bail!("no free public order book for {}", sec.key()),
+        if sec.class == AssetClass::Crypto {
+            bail!("The Rayforce front does not serve a live order book for {}", sec.key());
         }
+        bail!("no free public order book for {}", sec.key())
     }
 
     async fn yield_curves(&self) -> Result<YieldCurves> {

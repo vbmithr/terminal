@@ -1046,7 +1046,7 @@ impl TerminalApp {
         }
     }
 
-    /// A new panel from a command word (`CHART`, `NEWS AAPL`, `BOOK BTCUSD`…).
+    /// A new panel from a command word (`CHART`, `NEWS AAPL`, `BOOK BTCUSDT BIN Curncy`…).
     pub(super) fn panel_from_spec(&self, spec: &str, symbol: Option<&str>) -> Option<PaneKind> {
         let words: Vec<&str> = spec.split_whitespace().collect();
         let head = words.first().map(|w| w.to_ascii_uppercase()).unwrap_or_else(|| "CHART".into());
@@ -1064,10 +1064,10 @@ impl TerminalApp {
             "WL" | "WATCHLIST" | "W" => PaneKind::Watchlist,
             "NEWS" | "N" | "CN" | "TOP" => PaneKind::News(Box::new(NewsPane::new(current))),
             "BOOK" | "OB" | "DEPTH" | "DOM" => {
-                // Default to a market with a public book.
+                // Default to a listing with a live book on the front.
                 let sym = given
                     .or(current.filter(|s| tr_data::security(s).class == tr_core::AssetClass::Crypto))
-                    .unwrap_or_else(|| "BTCUSD Curncy".into());
+                    .unwrap_or_else(|| "BTCUSDT BIN Curncy".into());
                 PaneKind::OrderBook(Box::new(BookPane::new(&sym, d.book_depth, 0.0)))
             }
             "DES" => PaneKind::description(current?),

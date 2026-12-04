@@ -10,7 +10,7 @@
 
 use std::fmt::Write as _;
 
-use anyhow::{Result, bail};
+use anyhow::{Context as _, Result, bail};
 use tr_core::{Bar, Timeframe, catalog};
 use tr_data::{Quote, SearchHit, YieldCurves};
 
@@ -29,6 +29,7 @@ const USAGE: &str = "usage: terminal cli <command> [args]
   curve                        the Treasury curve now, a month and a year ago, and the source it came from
   listings [query]             what the Rayforce front lists, with coverage
   describe                     what the Rayforce front says it is, and whether its upstreams answer
+  book <key> [depth]           order-book levels from the Rayforce front
 
 The Rayforce commands need `data.rayforce` in prefs.toml.";
 
@@ -105,6 +106,7 @@ async fn run(args: &[String]) -> Result<String> {
         return Err(Usage("missing command".into()).into());
     };
     match name.as_str() {
+        "book" => book(rest).await,
         "help" | "--help" | "-h" => Ok(format!("{USAGE}\n")),
         "config" => Ok(config_report()),
         "resolve" => resolve(rest).await,
@@ -117,6 +119,25 @@ async fn run(args: &[String]) -> Result<String> {
         "describe" => describe().await,
         other => Err(Usage(format!("unknown command: {other}")).into()),
     }
+}
+
+async fn book(args: &[String]) -> Result<String> {
+    let usage = || Usage("book takes a market key and optional depth (1–50)".into());
+    let (key, depth) = match args {
+        [key] => (key, 20),
+        [key, depth] => (key, depth.parse::<usize>().ok().filter(|n| (1..=50).contains(n)).ok_or_else(usage)?),
+        _ => return Err(usage().into()),
+    };
+    let history = crate::rayforce_history::History::configured()?.context("Rayforce front is not configured")?;
+    let book = history.order_book(key, depth).await?.context("the front does not serve this order book")?;
+    let mut out = format!("{} · {}\n", book.symbol, book.source);
+    for (side, levels) in [("bid", book.bids), ("ask", book.asks)] {
+        for (price, size) in levels {
+            use std::fmt::Write as _;
+            let _ = writeln!(out, "{side} {price} {size}");
+        }
+    }
+    Ok(out)
 }
 
 // ---- what the Rayforce front says (the only part that needs the client) ---------------------
@@ -800,13 +821,13 @@ mod tests {
         let keys = vec!["US10Y Govt".to_string(), "AAPL".to_string(), "ZZZ".to_string()];
         let sections = vec![
             ("rayforce front 127.0.0.1:5017".to_string(), vec![quote("US10Y Govt", 4.94, 4.85)]),
-            ("provider yahoo+binance (no sample fallback)".to_string(), vec![quote("AAPL", 200.0, 198.0)]),
+            ("provider yahoo (no sample fallback)".to_string(), vec![quote("AAPL", 200.0, 198.0)]),
         ];
         let out = quotes_report(&keys, &sections);
         let lines: Vec<&str> = out.lines().collect();
         assert_eq!(lines.len(), 3, "{out}");
         assert!(lines[0].starts_with("US10Y Govt") && lines[0].contains("+0.0900") && lines[0].ends_with("[rayforce front 127.0.0.1:5017]"), "{out}");
-        assert!(lines[1].starts_with("AAPL") && lines[1].contains("[provider yahoo+binance"), "{out}");
+        assert!(lines[1].starts_with("AAPL") && lines[1].contains("[provider yahoo"), "{out}");
         assert!(lines[2].contains("no source answered"), "a key nobody answered says so: {out}");
     }
 

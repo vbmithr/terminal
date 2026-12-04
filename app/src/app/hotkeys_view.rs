@@ -245,7 +245,7 @@ impl TerminalApp {
                 &[
                     (&["AAPL", "AAPL US EQUITY"], "US equities and ETFs"),
                     (&["SPX INDEX"], "Indices"),
-                    (&["BTCUSD CRNCY", "EURUSD CRNCY"], "Crypto (live) and FX"),
+                    (&["BTCUSDT BIN Curncy", "EURUSD CRNCY"], "Crypto and FX"),
                     (&["US10Y GOVT"], "US Treasury yields"),
                     (&["CL1 CMDTY", "GC1 CMDTY"], "Futures and commodities"),
                     (
@@ -267,7 +267,7 @@ impl TerminalApp {
                     (&["DES", "AAPL DES"], "Security description and market snapshot"),
                     (&["NVDA SCRIPT ~/metrics.rhai"], "Open a Rhai metrics pane for the security"),
                     (&["N", "AAPL CN"], "News headlines (for a security)"),
-                    (&["OB", "BTCUSD CRNCY OB 50"], "Order book depth"),
+                    (&["OB", "BTCUSDT BIN Curncy OB 50"], "Order book depth"),
                     (&["OMON", "AAPL OMON", "SPX INDEX OMON"], "Option chain: calls/puts by strike, IV, greeks"),
                     (&["CONG", "NVDA CONG"], "Congress trades feed / who traded a ticker"),
                     (&["POL", "POL PELOSI", "TRACK PELOSI"], "Politicians, profiles and alerts"),
@@ -372,7 +372,7 @@ impl TerminalApp {
             section(ui, "Data");
             para(
                 ui,
-                "Crypto: Binance (Coinbase fallback) · Treasuries and front-listed US equity quotes: Rayforce · \
+                "Crypto: Rayforce where covered · Treasuries and front-listed US equity quotes: Rayforce · \
                  Other market data: Yahoo where available · News: Yahoo (none for crypto) · \
                  Congress: Senate eFD and House Clerk. TR_PROVIDER=sample runs offline.",
             );

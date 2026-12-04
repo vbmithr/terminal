@@ -81,13 +81,13 @@ gets the native title bar with traffic lights, window vibrancy behind the sideba
 - **Markets** — `WEI` world markets (Americas/EMEA/Asia-Pacific indices, futures, Treasuries, FX,
   crypto and commodities with sparklines), `GC` US Treasury yield curve (now vs 1M and 1Y ago,
   2s10s / 3m10y / 5s30s), **news** (`AAPL CN`; Yahoo headlines, none for crypto) and
-  **order book** depth (`BTCUSD CRNCY OB`; live Binance book, Coinbase fallback; markets without a
-  free public book show a clearly marked simulation).
+  **order book** depth (`BTCUSDT BIN Curncy OB 50` or `ETHUSDT BIN Curncy OB 50` through the
+  Rayforce front). Other crypto listings require front coverage for live depth.
 - **Market data behind a trait** (`tr_data::MarketData`), routed per asset class to free sources:
 
   | Asset class | History | Quotes |
   |---|---|---|
-  | Crypto | Binance public REST (`data-api.binance.vision`, then `api.binance.com`), Coinbase Exchange fallback | Binance 24h ticker |
+  | Crypto | Rayforce where listed at the requested timeframe. | Rayforce where quotes are enabled. |
   | US Treasuries | The Rayforce front (Treasury.gov's daily par yields, loaded server-side by dm's `ust` loader); Yahoo `^IRX/^FVX/^TNX/^TYX` intraday | The front (last two closes) |
   | FX, indices, futures | Yahoo Finance (`EURUSD=X`, `^GSPC`, `CL=F`) | Yahoo spark (batched) |
   | Stocks, ETFs | Rayforce where listed, Yahoo otherwise | Front-routed EQ listings use the front. Other listings can use Yahoo spark. |
@@ -251,7 +251,7 @@ Settings › Hotkeys. On Linux and Windows ⌘ is Ctrl and ⌥ is Alt.
 | `CMP MSFT` · `LOG` · `CANDLE` `BAR` `LINE` `AREA` | compare · log scale · chart type |
 | `AAPL GP` · `GP` | focus an existing price chart for the named or active security, or open an independent tab |
 | `AAPL DES` · `DES` | describe the named or active security. Focuses a matching description or opens an independent tab. Also available from a security tab’s context menu. |
-| `AAPL OMON` · `AAPL CN` · `BTCUSD CRNCY OB` · `WEI` · `GC` · `SECF <query>` | options · news · order book · world markets · yield curve · search |
+| `AAPL OMON` · `AAPL CN` · `BTCUSDT BIN Curncy OB` · `WEI` · `GC` · `SECF <query>` | options · news · order book · world markets · yield curve · search |
 | `CONG` · `NVDA CONG` · `POL PELOSI` · `TRACK PELOSI` · `ALERTS` · `REFRESH` | Congress feed · who traded it · profile · track · alerts · refresh |
 | `NEW BOOK` · `SPLIT DOWN NEWS` · `POP` · `LINK GREEN` · `CLOSE` | add, split, pop out, link, close panes |
 | `REOPEN` | reopen the most recently closed tab in this workspace |
@@ -414,7 +414,7 @@ app/            eframe shell: command line, docked panes, chart widget, panels
   storage.rs    saved files in the data folder
 crates/core     Bar/Series, timeframes, market keys + security catalog, indicators and their
                 registry (codes, parameters, panes, levels), sample data
-crates/data     MarketData trait; per-class router (Binance/Coinbase, Yahoo),
+crates/data     MarketData trait; built-in Yahoo router,
                 sample provider with simulated ticks;
                 and a tokio task shim
 crates/chart    wgpu renderer, LOD pyramids, viewport math, axes, drawings, egui paint callback
@@ -476,9 +476,8 @@ cargo bench -p tr-core && cargo bench -p tr-chart
   spouse/joint owners, wrapped and open-ended amounts, CUSIP vs ticker, exchanges, private holdings,
   a scanned paper filing, Senate search JSON (electronic, paper and amended reports) and PTR tables.
   An end-to-end refresh test covers discovery, roster joins, idempotency and alerts.
-- Data-source parsers are tested against captured responses: Binance klines/24h ticker/depth,
-  Coinbase candles/stats/book, Yahoo chart/spark/search; the front client against a stub and the real engine. Market-key parsing, catalog search and symbol mapping per source are unit
-  tested; opt-in live tests hit the real sources for every asset class.
+- Yahoo chart, spark and search parsers are tested against captured responses. The front client is tested against a stub and the real engine. Market-key parsing, catalog search and symbol mapping per source are unit
+  tested; opt-in live tests hit the real sources.
 - Indicators are checked against reference values (Wilder's RSI example, hand-computed EMA, MACD,
   population-SD Bollinger, session VWAP) and hand-computed windows (stochastic, %R, CCI, WMA,
   true range, Donchian, envelopes, %B, OBV and A/D, CMF, Aroon, pivots). Every catalogue entry

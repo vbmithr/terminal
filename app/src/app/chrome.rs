@@ -1116,7 +1116,7 @@ mod tests {
     #[test]
     fn the_source_chip_says_what_is_live() {
         assert_eq!(source_chip("sample"), ("Offline", false));
-        assert_eq!(source_chip("yahoo+binance"), ("Live", true));
+        assert_eq!(source_chip("yahoo"), ("Live", true));
     }
 }
 

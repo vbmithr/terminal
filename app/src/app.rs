@@ -1277,17 +1277,20 @@ impl TerminalApp {
                 Response::OrderBook { pane, symbol, ask, book } => {
                     if let Some(p) = self.panes.iter_mut().find(|p| p.id == pane)
                         && let PaneKind::OrderBook(b) = &mut p.kind
+                        && ask == b.asked && b.symbol == symbol
                     {
-                        if ask == b.asked {
-                            b.pending = false;
-                        }
+                        b.pending = false;
                         match book {
-                            _ if b.symbol != symbol => {}
                             Ok(book) => {
                                 b.book = Some(book);
                                 b.error = None;
                             }
-                            Err(e) => b.error = Some(e),
+                            Err(e) => {
+                                if b.book.as_ref().is_some_and(|book| book.source == crate::rayforce_history::BINANCE_BOOK_SOURCE) {
+                                    b.book = None;
+                                }
+                                b.error = Some(e);
+                            }
                         }
                     }
                 }

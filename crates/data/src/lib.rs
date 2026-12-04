@@ -4,20 +4,18 @@
 //! Provider selection ([`from_env`]):
 //! - `TR_PROVIDER=sample` forces deterministic sample data (fully offline, with simulated
 //!   live ticks).
-//! - Otherwise [`markets::Markets`] routes each asset class to a free source: Binance public
-//!   REST (Coinbase as fallback) for crypto, the Rayforce front (not a built-in
-//!   provider) for US Treasury yields, Yahoo Finance for FX, indices, futures, ETFs and stocks.
+//! - Otherwise [`markets::Markets`] uses Yahoo Finance for FX, indices, futures, ETFs and stocks.
+//!   The client gets live crypto market data and US Treasury yields from the Rayforce front.
 //!   (Alpaca's stock data comes through the Rayforce front, not from a built-in provider.)
 //!
 //! The router is wrapped in [`Fallback`]. A source that fails is an error the interface shows:
 //! bars, quotes and the yield curve are never replaced by generated ones, since they carry no
 //! mark of being generated. Option chains and order books, which do carry one
-//! (`simulated`), may be simulated where no real one exists.
+//! (`simulated`), may be simulated when the instrument allows a sample fallback.
 //!
 //! Live ticks will come over IPC from the Rayforce service, not from these HTTP sources: only
 //! the offline sample provider simulates them ([`MarketData::live`]).
 
-pub mod crypto;
 pub mod markets;
 pub mod rt;
 pub mod sample;
@@ -96,7 +94,8 @@ impl QuoteDetail {
             let when = self.quoted.map(|q| format!("   ({})", ago((now - q).max(0))));
             out.push(format!("{}{}", book.join("   "), when.unwrap_or_default()));
         }
-        let session: Vec<String> = [("Open", self.open), ("High", self.high), ("Low", self.low)]
+        let open_label = if self.feed == "binance_spot" { "24h Open" } else { "Open" };
+        let session: Vec<String> = [(open_label, self.open), ("High", self.high), ("Low", self.low)]
             .into_iter()
             .filter_map(|(label, v)| v.map(|v| format!("{label} {}", price(v))))
             .collect();
@@ -459,11 +458,11 @@ impl<P: MarketData> MarketData for Fallback<P> {
         }
     }
 
-    /// Real books where the venue publishes one; otherwise a clearly flagged simulation.
+    /// Use the provider book, with flagged simulations allowed for non-crypto instruments.
     async fn order_book(&self, symbol: &str, depth: usize) -> Result<OrderBook> {
         match self.primary.order_book(symbol, depth).await {
             Ok(b) => Ok(b),
-            Err(e) if is_perp(symbol) => Err(e),
+            Err(e) if is_perp(symbol) || security(symbol).class == tr_core::AssetClass::Crypto => Err(e),
             Err(e) => {
                 tracing::debug!("{} order book {symbol}: {e:#}; simulating", self.name);
                 self.sample.order_book(symbol, depth).await

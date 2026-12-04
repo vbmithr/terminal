@@ -20,10 +20,11 @@ use std::time::{Duration, Instant};
 use anyhow::Context as _;
 use rayforce_ipc::{Conn, ConnectOptions, Sym, Value, temporal};
 use tr_core::{AssetClass, Bar, Timeframe};
-use tr_data::{CurvePoint, Quote, SearchHit, YieldCurve, YieldCurves, pick_curves};
+use tr_data::{CurvePoint, OrderBook, Quote, SearchHit, YieldCurve, YieldCurves, pick_curves};
 
 /// How long one request may take, connect and handshake included.
 const TIMEOUT: Duration = Duration::from_secs(5);
+pub(crate) const BINANCE_BOOK_SOURCE: &str = "Binance spot · Rayforce";
 
 /// How long the set of served keys is trusted before the front is asked again.
 const KEYS_TTL: Duration = Duration::from_secs(60);
@@ -342,6 +343,7 @@ pub struct History {
     port: u16,
     /// What the front served when last asked, and when.
     served: Mutex<Option<(Instant, Arc<Served>)>>,
+    functions: Mutex<Option<(Instant, Vec<String>)>>,
     /// Whether a bar's prices are its adjusted ones (`data.adjusted`), where the front has an adjusted close.
     adjusted: bool,
 }
@@ -367,7 +369,7 @@ impl History {
             .filter(|port| *port != 0)
             .with_context(|| format!("data.rayforce {address:?} has no valid port"))?;
         anyhow::ensure!(!host.trim().is_empty(), "data.rayforce {address:?} has no host");
-        Ok(Self { host: host.to_string(), port, served: Mutex::new(None), adjusted: false })
+        Ok(Self { host: host.to_string(), port, served: Mutex::new(None), functions: Mutex::new(None), adjusted: false })
     }
 
     /// Whether the front served `key` when last asked: the cached answer, never a request, for
@@ -426,7 +428,7 @@ impl History {
     /// Whether a front-routed quote may fall back to a built-in provider.
     pub async fn quote_has_fallback(&self, key: &str) -> bool {
         let Some(served) = self.served().await else { return false };
-        served.live.contains(key) && served.listing(key).is_some_and(|listing| listing.venue != "EQ")
+        served.live.contains(key) && served.listing(key).is_some_and(|listing| !matches!(listing.venue.as_str(), "EQ" | "BIN"))
     }
 
     /// The newest `limit` closes of each listing at `tf`, in the order asked, in one call.
@@ -474,11 +476,14 @@ impl History {
                     Vec::new()
                 }
             };
-            let closes = if rows.is_empty() {
-                Vec::new()
-            } else {
-                self.closes(refs, Timeframe::D1, QUOTE_CLOSES).await.unwrap_or_default()
-            };
+            let (spot, daily): (Vec<_>, Vec<_>) = rows.iter().map(|row| row.listing.clone())
+                .partition(|listing| listing.venue == "BIN");
+            let (daily, spot) = tokio::join!(
+                self.closes(daily, Timeframe::D1, QUOTE_CLOSES),
+                self.closes(spot, Timeframe::H1, QUOTE_CLOSES),
+            );
+            let mut closes = daily.unwrap_or_default();
+            closes.extend(spot.unwrap_or_default());
             for (key, listing) in &live {
                 let Some(row) = rows.iter().find(|row| &row.listing == listing) else { continue };
                 let spark = closes
@@ -597,6 +602,59 @@ impl History {
         let (host, port) = (self.host.clone(), self.port);
         tokio::task::spawn_blocking(move || describe(&host, port)).await.context("Rayforce describe task")?
     }
+
+    async fn supports(&self, name: &str) -> anyhow::Result<bool> {
+        if let Some((at, functions)) = self.functions.lock().expect("front functions lock").as_ref()
+            && at.elapsed() < KEYS_TTL
+        {
+            return Ok(functions.iter().any(|function| function == name));
+        }
+        let functions = self.describe().await?.functions;
+        let supported = functions.iter().any(|function| function == name);
+        *self.functions.lock().expect("front functions lock") = Some((Instant::now(), functions));
+        Ok(supported)
+    }
+
+    pub async fn order_book(&self, key: &str, depth: usize) -> anyhow::Result<Option<OrderBook>> {
+        let security = tr_data::security(key);
+        if security.venue.as_deref() != Some("BIN") || !matches!(security.ticker.as_str(), "BTCUSDT" | "ETHUSDT")
+            || security.class != AssetClass::Crypto || !self.supports("front_book").await?
+        {
+            return Ok(None);
+        }
+        let (host, port, key) = (self.host.clone(), self.port, key.to_owned());
+        let listing = ListingRef { venue: "BIN".into(), symbol: security.ticker };
+        let depth = depth.clamp(1, 50);
+        tokio::task::spawn_blocking(move || {
+            let request = Value::List(vec![
+                Value::Sym(Sym::intern("front_book")),
+                listing.value(),
+                Value::I64(depth as i64),
+            ]);
+            let response = answered(connect(&host, port)?.send_sync_timeout(&request, TIMEOUT).context("Rayforce book")?)?;
+            Ok(Some(decode_book(&response, key)?))
+        }).await.context("Rayforce book task")?
+    }
+}
+
+fn decode_book(table: &Value, symbol: String) -> anyhow::Result<OrderBook> {
+    anyhow::ensure!(!matches!(table, Value::Null), "Binance spot book is synchronizing");
+    let sides = texts(column(table, "side")?, "side")?;
+    let prices = floats(table, "price")?;
+    let sizes = floats(table, "size")?;
+    anyhow::ensure!(sides.len() == prices.len() && sides.len() == sizes.len(), "Rayforce book columns differ in length");
+    let mut book = OrderBook { symbol, bids: Vec::new(), asks: Vec::new(), source: BINANCE_BOOK_SOURCE.into(), simulated: false };
+    for ((side, &price), &size) in sides.iter().zip(prices).zip(sizes) {
+        anyhow::ensure!(price.is_finite() && price > 0.0 && size.is_finite() && size > 0.0, "Invalid Rayforce book level");
+        match side.as_str() {
+            "B" => book.bids.push((price, size)),
+            "A" => book.asks.push((price, size)),
+            _ => anyhow::bail!("Invalid Rayforce book side {side}"),
+        }
+    }
+    book.bids.sort_by(|a, b| b.0.total_cmp(&a.0));
+    book.asks.sort_by(|a, b| a.0.total_cmp(&b.0));
+    Ok(book)
 }
 
 /// The resolution argument: a timespan, or the calendar buckets `'week` and `'month`, which the

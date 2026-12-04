@@ -331,6 +331,15 @@ impl Shared {
             .map_err(|error| format!("{error:#}"))
     }
 
+    async fn order_book(&self, symbol: &str, depth: usize) -> anyhow::Result<tr_data::OrderBook> {
+        if let Some(history) = &self.rayforce
+            && let Some(book) = history.order_book(symbol, depth).await?
+        {
+            return Ok(book);
+        }
+        self.provider.order_book(symbol, depth).await
+    }
+
     async fn script_issuer(&self, symbol: &str) -> Result<Option<crate::rayforce_history::IssuerProfile>, String> {
         match &self.rayforce {
             Some(history) if tr_data::security(symbol).class == tr_core::AssetClass::Equity => {
@@ -840,7 +849,7 @@ async fn handle(s: &Arc<Shared>, req: Request) {
             s.send(Response::News { pane, symbol, items });
         }
         Request::OrderBook { pane, symbol, depth, ask } => {
-            let book = s.provider.order_book(&symbol, depth).await.map_err(|e| format!("{e:#}"));
+            let book = s.order_book(&symbol, depth).await.map_err(|e| format!("{e:#}"));
             s.send(Response::OrderBook { pane, symbol, ask, book });
         }
         Request::SearchFront(query) => {

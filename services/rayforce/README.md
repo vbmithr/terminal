@@ -78,6 +78,7 @@ terminal cli listings doge                # what the front lists, with coverage
 terminal cli resolve BTCUSD               # what a typed command becomes, and whether the front serves it
 terminal cli history BTCUSD 1H --rows 3   # a page of bars, from the source the chart would use
 terminal cli search DOGE [--net]          # the dropdown's suggestions
+terminal cli book 'BTCUSDT BIN Curncy' 50 # spot depth from an enabled FHV2 book replica
 ```
 
 `history` and `search --net` use the built-in providers *without* their sample-data fallback:

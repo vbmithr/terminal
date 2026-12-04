@@ -30,15 +30,11 @@ mod markets {
 
     #[tokio::test]
     #[ignore = "network"]
-    async fn every_asset_class_has_history() {
+    async fn yahoo_routed_history() {
         let m = m();
         for (key, tf) in [
-            ("BTCUSD Curncy", Timeframe::H1),
-            ("ETHUSD Curncy", Timeframe::D1),
             ("EURUSD Curncy", Timeframe::D1),
-            ("US10Y Govt", Timeframe::D1),
             ("US10Y Govt", Timeframe::M5),
-            ("US2Y Govt", Timeframe::W1),
             ("CL1 Comdty", Timeframe::D1),
             ("GC1 Comdty", Timeframe::H1),
             ("SPX Index", Timeframe::D1),
@@ -58,10 +54,10 @@ mod markets {
 
     #[tokio::test]
     #[ignore = "network"]
-    async fn mixed_quotes_curve_and_search() {
+    async fn mixed_quotes_and_search() {
         let m = m();
         let keys: Vec<String> =
-            ["BTCUSD Curncy", "EURUSD Curncy", "US10Y Govt", "CL1 Comdty", "SPX Index", "AAPL US Equity"]
+            ["EURUSD Curncy", "CL1 Comdty", "SPX Index", "AAPL US Equity"]
                 .map(String::from)
                 .to_vec();
         let q = m.quotes(&keys).await.unwrap();
@@ -69,24 +65,28 @@ mod markets {
             let x = q.iter().find(|x| &x.symbol == k).unwrap_or_else(|| panic!("no quote for {k}"));
             assert!(x.last > 0.0 && x.prev_close > 0.0, "{k}");
         }
-        let c = m.yield_curves().await.unwrap();
-        assert!(c.current.points.len() >= 10 && c.year_ago.is_some());
         let hits = m.search("bitcoin").await.unwrap();
         assert!(hits.iter().any(|h| h.key == "BTCUSD Curncy"), "{hits:?}");
     }
 
     #[tokio::test]
     #[ignore = "network"]
-    async fn news_and_order_books() {
+    async fn yahoo_news() {
         let m = m();
-        for key in [Some("AAPL US Equity"), Some("BTCUSD Curncy"), None] {
+        for key in [Some("AAPL US Equity"), None] {
             let n = m.news(key).await.unwrap();
             assert!(!n.is_empty(), "news for {key:?}");
         }
-        let b = m.order_book("BTCUSD Curncy", 20).await.unwrap();
-        assert_eq!(b.bids.len(), 20);
-        assert!(b.bids[0].0 < b.asks[0].0 && !b.simulated);
-        assert!(m.order_book("AAPL US Equity", 20).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn uncovered_crypto_does_not_use_a_builtin_feed() {
+        let markets = m();
+        let key = "BTCUSD Curncy";
+        assert!(markets.history(key, Timeframe::H1, None, 20).await.unwrap_err().to_string().contains("Rayforce"));
+        assert!(markets.quotes(&[key.into()]).await.unwrap().is_empty());
+        let provider = tr_data::Fallback::new(markets);
+        assert!(provider.order_book(key, 20).await.unwrap_err().to_string().contains("Rayforce"));
     }
 
     #[tokio::test]

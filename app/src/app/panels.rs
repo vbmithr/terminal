@@ -674,6 +674,7 @@ fn order_book(ui: &mut Ui, b: &mut super::BookPane, perp: Option<&'static str>) 
         b.book = None;
         b.error = None;
         b.fetched = None;
+        b.pending = false;
         return action;
     }
     ui.horizontal_wrapped(|ui| {
