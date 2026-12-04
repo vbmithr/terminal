@@ -477,7 +477,7 @@ impl History {
                 }
             };
             let (spot, daily): (Vec<_>, Vec<_>) = rows.iter().map(|row| row.listing.clone())
-                .partition(|listing| listing.venue == "BIN");
+                .partition(|listing| matches!(listing.venue.as_str(), "BIN" | "BFU"));
             let (daily, spot) = tokio::join!(
                 self.closes(daily, Timeframe::D1, QUOTE_CLOSES),
                 self.closes(spot, Timeframe::H1, QUOTE_CLOSES),
@@ -642,15 +642,20 @@ impl History {
         }
         let security = symbol.map(tr_data::security);
         let crypto_supported = self.supports("front_crypto_news").await?;
-        let base = security.as_ref().filter(|security| crypto_supported && security.class == AssetClass::Crypto)
-            .and_then(|security| security.pair().map(|(base, _)| base));
+        let base = match symbol.filter(|_| crypto_supported) {
+            Some(key) => {
+                let served = self.served().await;
+                crypto_base(served.as_deref().and_then(|served| served.listing(key)), &tr_data::security(key))
+            }
+            None => None,
+        };
         let request = match base {
             Some(base) => {
                 let canonical = tr_core::Security::new(format!("{base}USD"), AssetClass::Crypto);
                 let name = canonical.name().and_then(|name| name.split_once(" / ")).map_or("", |(name, _)| name);
                 Value::List(vec![
                     Value::Sym(Sym::intern("front_crypto_news")),
-                    Value::Str(base.to_owned()),
+                    Value::Str(base.clone()),
                     Value::Str(name.to_owned()),
                     Value::I64(25),
                 ])
@@ -671,6 +676,19 @@ impl History {
     pub fn knows_news(&self) -> bool {
         self.functions.lock().expect("front functions lock").as_ref()
             .is_some_and(|(_, functions)| functions.iter().any(|function| function == "front_news"))
+    }
+}
+
+/// The asset whose headlines a market key wants: of a listing the front qualifies as crypto spot, perpetual or
+/// future, its base as the front says it (never read out of the symbol: `BTCUSDT BFU Perp` is about BTC, and no
+/// headline names BTCUSDT); of a crypto key the front does not list, the base of its pair.
+fn crypto_base(listing: Option<&Listing>, security: &tr_core::Security) -> Option<String> {
+    let listed = listing.filter(|listing| {
+        listing.key.is_empty() && matches!(listing.kind.as_str(), "spot" | "perp" | "future") && !listing.base.is_empty()
+    });
+    match listed {
+        Some(listing) => Some(listing.base.clone()),
+        None => security.pair().filter(|_| security.class == AssetClass::Crypto).map(|(base, _)| base.to_owned()),
     }
 }
 
@@ -2348,6 +2366,18 @@ mod tests {
         let Value::List(asked) = &call[1] else { panic!("listings asked") };
         assert_eq!(asked.len(), 2, "the two served listings, not the unserved key");
     }
+    /// A perpetual's headlines are its base asset's, as the front qualifies it; a key it does not list falls back
+    /// to its own pair, and only a crypto one has that.
+    #[test]
+    fn headlines_of_a_crypto_listing_are_its_base_assets() {
+        let served = Served::from_rows(decode_listings(&listing_table()).expect("rows"));
+        let base = |key: &str| crypto_base(served.listing(key), &tr_data::security(key));
+        assert_eq!(base("BTCUSDT BFU Perp").as_deref(), Some("BTC"));
+        assert_eq!(base("BTCUSDT BIN Curncy").as_deref(), Some("BTC"));
+        assert_eq!(base("ETHUSD Curncy").as_deref(), Some("ETH"));
+        assert_eq!(base("AAPL US Equity"), None);
+    }
+
     /// An error value from the front (an upstream is away, a request refused) is an error with the front's own
     /// message, not a table to be read.
     #[test]
