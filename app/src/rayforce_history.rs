@@ -717,20 +717,22 @@ fn decode_news(table: &Value) -> anyhow::Result<Vec<NewsItem>> {
     let publishers = texts(column(table, "publisher")?, "publisher")?;
     let links = texts(column(table, "link")?, "link")?;
     let symbols = texts(column(table, "symbols")?, "symbols")?;
+    let coins = texts(column(table, "coins")?, "coins")?;
     let Value::I64s(published) = column(table, "published")? else {
         anyhow::bail!("Rayforce news publication times must be integers");
     };
     anyhow::ensure!(
-        [publishers.len(), links.len(), symbols.len(), published.len()].iter().all(|&len| len == titles.len()),
+        [publishers.len(), links.len(), symbols.len(), coins.len(), published.len()].iter().all(|&len| len == titles.len()),
         "Rayforce news columns differ in length"
     );
-    Ok(titles.into_iter().zip(publishers).zip(links).zip(published).zip(symbols)
-        .map(|((((title, publisher), link), &ts), symbols)| NewsItem {
+    Ok(titles.into_iter().zip(publishers).zip(links).zip(published).zip(symbols).zip(coins)
+        .map(|(((((title, publisher), link), &ts), symbols), coins)| NewsItem {
             title,
             publisher,
             link,
             ts,
-            tickers: symbols.split(',').filter(|ticker| !ticker.is_empty()).map(str::to_owned).collect(),
+            tickers: symbols.split(',').chain(coins.split(',')).filter(|ticker| !ticker.is_empty())
+                .map(str::to_owned).collect(),
         }).collect())
 }
 
