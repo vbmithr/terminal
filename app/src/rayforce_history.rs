@@ -22,14 +22,22 @@ use rayforce_ipc::{Conn, ConnectOptions, Sym, Value, temporal};
 use tr_core::{AssetClass, Bar, Timeframe};
 use tr_data::{LiveFeed, CurvePoint, NewsItem, OrderBook, Quote, SearchHit, YieldCurve, YieldCurves, pick_curves};
 
+mod stream;
+pub use stream::{Tick, TickFeed};
+
 /// How long one request may take, connect and handshake included.
 const TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How often a chart's newest bars are asked for again: a listing with a live quote, and one published daily.
+/// A pushed trade moves the newest bar in between.
 const FOLLOW_LIVE: Duration = Duration::from_secs(5);
 const FOLLOW_PUBLISHED: Duration = Duration::from_secs(60);
 /// The bars asked for each time, and when more than that went by.
 const FOLLOW_PAGE: usize = 3;
+/// How long a pushed trade is laid over a polled bar, which may be a few seconds old.
+const TICK_FRESH: Duration = Duration::from_secs(2);
+/// The least time between two polls that pushed trades past the newest bar ask for.
+const FOLLOW_SOONEST: Duration = Duration::from_secs(1);
 const FOLLOW_CATCH_UP: usize = 5000;
 pub(crate) const BINANCE_BOOK_SOURCE: &str = "Binance spot · Rayforce";
 
@@ -568,34 +576,78 @@ impl History {
         self.fetch_listing(&listing, tf, end, limit).await
     }
 
-    /// The newer bars of a chart's key as they come: the front pushes nothing, so its newest bars are asked for
-    /// again, often for a listing with a live quote and seldom for one published daily. `since` is the open of the
-    /// chart's latest bar. The feed lasts until its receiver is dropped; a front that cannot be asked is asked again.
+    /// The newer bars of a chart's key as they come. The newest bars are asked for again, often for a listing with a
+    /// live quote and seldom for one published daily; where the front advertises a stream, its trades move the newest
+    /// bar in between. `since` is the open of the chart's latest bar. The feed lasts until its receiver is dropped; a
+    /// front that cannot be asked is asked again.
     pub async fn follow(self: &Arc<Self>, key: &str, tf: Timeframe, since: i64) -> Option<LiveFeed> {
         let live = self.served().await?.live.contains(key);
         let every = if live { FOLLOW_LIVE } else { FOLLOW_PUBLISHED };
-        Some(self.follow_every(key.to_owned(), tf, since, every))
+        let ticks = self.stream(&[key.to_owned()]).await;
+        Some(self.follow_every(key.to_owned(), tf, since, every, ticks))
     }
 
-    fn follow_every(self: &Arc<Self>, key: String, tf: Timeframe, mut since: i64, every: Duration) -> LiveFeed {
+    fn follow_every(
+        self: &Arc<Self>,
+        key: String,
+        tf: Timeframe,
+        mut since: i64,
+        every: Duration,
+        mut ticks: Option<TickFeed>,
+    ) -> LiveFeed {
         let (tx, rx) = tokio::sync::mpsc::channel(64);
         let history = self.clone();
         tr_data::rt::spawn(async move {
+            // Pushed trades need a bar to move: with a stream the first poll is at once.
+            let mut due = Instant::now() + if ticks.is_some() { Duration::ZERO } else { every };
+            let mut polled = None::<Instant>;
+            let mut newest = None::<Bar>;
+            let mut traded = None::<(f64, i64, Instant)>;
             loop {
                 tokio::select! {
                     () = tx.closed() => return,
-                    () = tr_data::rt::sleep(every) => {}
-                }
-                match history.newer(&key, tf, since).await {
-                    Ok(bars) => {
-                        for bar in bars {
-                            since = since.max(bar.ts);
-                            if tx.send(bar).await.is_err() {
-                                return;
+                    () = tr_data::rt::sleep(due.saturating_duration_since(Instant::now())) => {
+                        polled = Some(Instant::now());
+                        due = Instant::now() + every;
+                        match history.newer(&key, tf, since).await {
+                            Ok(bars) => {
+                                for mut bar in bars {
+                                    since = since.max(bar.ts);
+                                    if let Some((price, ts, at)) = traded
+                                        && at.elapsed() < TICK_FRESH
+                                    {
+                                        trade_into(&mut bar, tf, price, ts);
+                                    }
+                                    if newest.is_none_or(|n| bar.ts >= n.ts) {
+                                        newest = Some(bar);
+                                    }
+                                    if tx.send(bar).await.is_err() {
+                                        return;
+                                    }
+                                }
                             }
+                            Err(error) => tracing::debug!("following {key}: {error:#}"),
                         }
                     }
-                    Err(error) => tracing::debug!("following {key}: {error:#}"),
+                    tick = next_tick(&mut ticks) => {
+                        let Some(tick) = tick else {
+                            ticks = None;
+                            continue;
+                        };
+                        let Some((price, ts)) = tick.last else { continue };
+                        if traded.is_some_and(|(_, seen, _)| ts < seen) {
+                            continue;
+                        }
+                        traded = Some((price, ts, Instant::now()));
+                        let Some(bar) = newest.as_mut() else { continue };
+                        if past(bar, tf, ts) {
+                            // A new bar is the front's to say: its open and volume are not in a conflated tick.
+                            let soonest = polled.map_or_else(Instant::now, |at| at + FOLLOW_SOONEST);
+                            due = due.min(soonest.max(Instant::now()));
+                        } else if trade_into(bar, tf, price, ts) && tx.send(*bar).await.is_err() {
+                            return;
+                        }
+                    }
                 }
             }
         });
@@ -1010,6 +1062,32 @@ fn decode_closes(table: &Value, refs: &[ListingRef]) -> anyhow::Result<Vec<Close
 pub struct Quoted {
     pub quotes: Vec<Quote>,
     pub failed: Option<String>,
+}
+
+/// The next pushed tick; never, without a stream.
+async fn next_tick(feed: &mut Option<TickFeed>) -> Option<Tick> {
+    match feed {
+        Some(feed) => feed.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Whether a trade at `ts` belongs after `bar`. Weeks and months are left to the polls.
+fn past(bar: &Bar, tf: Timeframe, ts: i64) -> bool {
+    tf <= Timeframe::D1 && ts >= bar.ts + tf.seconds()
+}
+
+/// Move `bar` by a trade of its interval; whether it changed. A trade of another interval, and any
+/// trade for a week or a month, leaves it. The volume stays the poll's.
+fn trade_into(bar: &mut Bar, tf: Timeframe, price: f64, ts: i64) -> bool {
+    if tf > Timeframe::D1 || ts < bar.ts || past(bar, tf, ts) {
+        return false;
+    }
+    let before = (bar.high, bar.low, bar.close);
+    bar.close = price;
+    bar.high = bar.high.max(price);
+    bar.low = bar.low.min(price);
+    before != (bar.high, bar.low, bar.close)
 }
 
 /// The kinds whose quote is live from the front: an ETF or a stock, as the reference-data service names them.
@@ -1521,7 +1599,12 @@ mod tests {
     /// `rayforce` is not installed: a unit test should not fail a build on a missing server.
     fn stub_server(script: &str) -> Option<(Server, u16)> {
         let port = free_port();
-        let path = std::env::temp_dir().join(format!("tr-front-stub-{}.rfl", std::process::id()));
+        stub_server_on(script, port).map(|server| (server, port))
+    }
+
+    /// [`stub_server`] on a port the script was written for.
+    fn stub_server_on(script: &str, port: u16) -> Option<Server> {
+        let path = std::env::temp_dir().join(format!("tr-front-stub-{}-{port}.rfl", std::process::id()));
         std::fs::write(&path, script).expect("write the stub script");
         let child = std::process::Command::new("rayforce")
             .arg("-p")
@@ -1535,7 +1618,7 @@ mod tests {
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         while std::time::Instant::now() < deadline {
             if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
-                return Some((server, port));
+                return Some(server);
             }
             std::thread::sleep(Duration::from_millis(50));
         }
@@ -2464,12 +2547,94 @@ mod tests {
             serve_many(vec![listings, bars(&[180, 240, 300]), bars(&[0, 60, 120, 180, 240, 300])]);
         let history = Arc::new(History::at(&format!("127.0.0.1:{port}")).expect("address"));
         assert!(history.serves("BTCUSDT BIN Curncy").await);
-        let mut feed = history.follow_every("BTCUSDT BIN Curncy".into(), Timeframe::M1, 60, Duration::from_millis(10));
+        let mut feed = history.follow_every("BTCUSDT BIN Curncy".into(), Timeframe::M1, 60, Duration::from_millis(10), None);
         for expected in [60, 120, 180, 240, 300] {
             assert_eq!(feed.recv().await.expect("a bar").ts, expected);
         }
         drop(feed);
         assert_eq!(server.join().expect("server").len(), 3);
+    }
+
+    /// A stand-in for the front and its quotes service in one process: it advertises itself as the stream, answers a
+    /// subscription with one tick and publishes another every 100 ms.
+    fn stream_stub(port: u16) -> String {
+        format!(
+            "(set front_describe (fn [] (dict ['service 'functions 'upstreams] (list \"front\" ['front_stream] \
+              (table [name address state] (list (as 'SYM []) (as 'STR []) (as 'SYM [])))))))\n\
+             (set front_stream (fn [] (dict ['address] (list \"127.0.0.1:{port}\"))))\n\
+             (set tick (fn [px at] (table [venue symbol last last_ts bid ask quote_ts observed] \
+              (list ['BIN] ['BTCUSDT] (concat (as 'F64 []) px) (concat (as 'TIMESTAMP []) at) [0Nf] [101.5] \
+                    (as 'TIMESTAMP [0Np]) (concat (as 'TIMESTAMP []) at)))))\n\
+             (set quote_stream_sub (fn [refs] (do (.mc.sub \"quote.heartbeat\") (.mc.sub \"quote.BIN.BTCUSDT\") \
+              (tick 100.0 2026.01.01D00:00:00.000000000))))\n\
+             (.time.timer.set 100 0 (fn [t] (do (.mc.pub \"quote.heartbeat\" 'up) \
+              (.mc.pub \"quote.BIN.BTCUSDT\" (tick 101.0 2026.01.01D00:00:01.000000000)))))\n"
+        )
+    }
+
+    #[tokio::test]
+    async fn pushed_ticks_follow_the_snapshot_of_a_subscription() {
+        let port = free_port();
+        let Some(_server) = stub_server_on(&stream_stub(port), port) else {
+            eprintln!("skipping: rayforce is not on PATH");
+            return;
+        };
+        let history = Arc::new(History::at(&format!("127.0.0.1:{port}")).expect("address"));
+        let rows = decode_listings(&listing_table()).expect("listings");
+        *history.served.lock().expect("served lock") = Some((Instant::now(), Arc::new(Served::from_rows(rows))));
+        // The listing table's BIN spot row, made live from the front.
+        {
+            let mut served = history.served.lock().expect("served lock");
+            let (_, table) = served.as_mut().expect("served");
+            Arc::get_mut(table).expect("sole").live.insert("BTCUSDT BIN Curncy".into());
+        }
+        let keys = ["BTCUSDT BIN Curncy".to_string()];
+        let mut feed = history.stream(&keys).await.expect("a stream");
+        let first = tokio::time::timeout(Duration::from_secs(5), feed.recv()).await.expect("in time").expect("held");
+        let start = 1_767_225_600;
+        assert_eq!(
+            (first.symbol.as_str(), first.last, first.bid, first.ask, first.quoted),
+            ("BTCUSDT BIN Curncy", Some((100.0, start)), None, Some(101.5), None)
+        );
+        let next = tokio::time::timeout(Duration::from_secs(5), feed.recv()).await.expect("in time").expect("pushed");
+        assert_eq!(next.last, Some((101.0, start + 1)));
+        assert!(history.stream(&["AAPL US Equity".to_string()]).await.is_none(), "not a listing it holds");
+    }
+
+    #[test]
+    fn a_tick_replaces_only_what_it_is_newer_than() {
+        let polled = Quote {
+            source: Some("Rayforce front".into()),
+            symbol: "BTCUSDT BIN Curncy".into(),
+            last: 90.0,
+            prev_close: 80.0,
+            ts: 100,
+            spark: vec![1.0],
+            detail: None,
+        };
+        let tick = Tick { symbol: polled.symbol.clone(), last: Some((95.0, 101)), bid: Some(94.0), ask: Some(96.0), quoted: Some(101), observed: Some(102) };
+        let mut quote = polled.clone();
+        tick.apply(&mut quote);
+        assert_eq!((quote.last, quote.ts, quote.prev_close), (95.0, 101, 80.0));
+        assert_eq!(quote.spark, [1.0]);
+        let detail = quote.detail.clone().expect("detail");
+        assert_eq!((detail.bid, detail.ask, detail.observed), (Some(94.0), Some(96.0), Some(102)));
+        // A poll that has moved on is not taken back.
+        let mut later = Quote { ts: 200, last: 99.0, ..polled };
+        tick.apply(&mut later);
+        assert_eq!((later.last, later.ts), (99.0, 200));
+    }
+
+    #[test]
+    fn a_pushed_trade_moves_only_the_bar_it_belongs_to() {
+        let mut bar = Bar { ts: 60, open: 10.0, high: 11.0, low: 9.0, close: 10.0, volume: 5.0 };
+        assert!(trade_into(&mut bar, Timeframe::M1, 12.0, 61));
+        assert_eq!((bar.open, bar.high, bar.low, bar.close, bar.volume), (10.0, 12.0, 9.0, 12.0, 5.0));
+        assert!(!trade_into(&mut bar, Timeframe::M1, 1.0, 59), "an older interval");
+        assert!(!trade_into(&mut bar, Timeframe::M1, 1.0, 120), "the next interval");
+        assert!(past(&bar, Timeframe::M1, 120));
+        assert!(!trade_into(&mut bar, Timeframe::W1, 1.0, 61));
+        assert_eq!(bar.close, 12.0);
     }
 
     /// An error value from the front (an upstream is away, a request refused) is an error with the front's own

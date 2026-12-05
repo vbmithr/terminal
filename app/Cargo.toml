@@ -49,4 +49,4 @@ async-trait = "0.1"
 #   rayforce-rs-ipc = { path = "../rayforce-rs-ipc" }
 [dependencies.rayforce-rs-ipc]
 git = "https://github.com/deepmarker/rayforce-rs-ipc"
-rev = "4022e58e5343a9c77fc64584a3e1fdab7a2dffad"
+rev = "35818fe03d17daa37f0d57de0f45f05df3eb3203"

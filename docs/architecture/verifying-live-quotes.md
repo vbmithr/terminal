@@ -150,3 +150,19 @@ terminal cli history "US10Y Govt" 5m --limit 2         # source: provider yahoo+
 
 - **`data.adjusted = true`** in `prefs.toml` makes a stock's daily chart use the adjusted close. It does not change
   quotes, which are always the live price.
+
+## 7. Pushed crypto quotes
+
+Where the front advertises a stream (`front_stream` among the functions of `terminal cli describe`; the `rftp`
+settings are `QUOTES_BIND` and `RFTP_FRONT_STREAM_ADDRESS`), Terminal subscribes at the quotes service for the
+watchlist, open `DES` panes and followed charts, and lays what is pushed over the polls. Only listings the feed
+handler publishes get ticks. To watch them:
+
+```sh
+terminal cli stream "BTCUSDT BIN Curncy" "ETHUSDT BIN Curncy" --seconds 10
+```
+
+A tick carries the last trade and the best bid and ask, without sizes. The quote's source reads `Rayforce stream`
+once a pushed trade is shown; if the stream stops, the polled quotes take over as they move past it. A pushed
+trade moves the newest bar of a chart up to a day wide; the volume, and the opening of a new bar, come from the
+next poll.

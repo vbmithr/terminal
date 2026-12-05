@@ -601,6 +601,9 @@ pub struct TerminalApp {
 
     watchlist: Vec<String>,
     quotes: HashMap<String, Quote>,
+    /// The keys whose quotes are asked to be pushed, and the last tick of each.
+    streamed: Vec<String>,
+    ticks: HashMap<String, crate::rayforce_history::Tick>,
     last_quotes: Option<Instant>,
     last_feed: Option<Instant>,
     last_save: Instant,
@@ -811,6 +814,8 @@ impl TerminalApp {
             congress_checked: None,
             watchlist: DEFAULT_WATCHLIST.map(String::from).to_vec(),
             quotes: HashMap::new(),
+            streamed: Vec::new(),
+            ticks: HashMap::new(),
             last_quotes: None,
             last_feed: None,
             last_save: Instant::now(),
@@ -1239,6 +1244,20 @@ impl TerminalApp {
                         self.wei_updated = Some(format!("updated {}", chrono::Local::now().format("%H:%M:%S")));
                     }
                     merge_quotes(&mut self.quotes, &asked, quotes);
+                    // A poll's answer may be older than what has been pushed since it was asked.
+                    for key in &asked {
+                        if let (Some(tick), Some(quote)) = (self.ticks.get(key), self.quotes.get_mut(key)) {
+                            tick.apply(quote);
+                        }
+                    }
+                }
+                Response::Tick(tick) => {
+                    if self.streamed.contains(&tick.symbol) {
+                        if let Some(quote) = self.quotes.get_mut(&tick.symbol) {
+                            tick.apply(quote);
+                        }
+                        self.ticks.insert(tick.symbol.clone(), tick);
+                    }
                 }
                 Response::Latest(t) => self.latest = t,
                 Response::TickerTrades { pane, symbol, trades } => {
@@ -1693,6 +1712,19 @@ impl TerminalApp {
         let visible = self.visible_panes();
         let shown = |f: &dyn Fn(&PaneKind) -> bool| visible.iter().any(|&i| f(&self.panes[i].kind));
         let visible_wl = self.sidebar_open || shown(&|k| matches!(k, PaneKind::Watchlist));
+        // The quotes on screen are pushed where the front streams them; the polls below go on.
+        let mut streamed: Vec<String> = if visible_wl { self.watchlist.clone() } else { Vec::new() };
+        streamed.extend(visible.iter().filter_map(|&i| match &self.panes[i].kind {
+            PaneKind::Description { symbol, .. } => Some(symbol.clone()),
+            _ => None,
+        }));
+        streamed.sort();
+        streamed.dedup();
+        if streamed != self.streamed {
+            self.ticks.retain(|key, _| streamed.contains(key));
+            self.worker.send(Request::Stream(streamed.clone()));
+            self.streamed = streamed;
+        }
         if visible_wl && self.last_quotes.is_none_or(|t| t.elapsed() > Duration::from_secs(20)) {
             self.worker.send(Request::Quotes(self.watchlist.clone()));
             self.last_quotes = Some(Instant::now());

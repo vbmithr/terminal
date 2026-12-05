@@ -25,6 +25,7 @@ const USAGE: &str = "usage: terminal cli <command> [args]
   history <key> [tf] [--limit N] [--end UNIX] [--rows N]
                                a page of bars from the source the chart would use (no sample fallback)
   quotes <key…>                last, previous close and change, from the source the watchlist would use
+  stream <key…> [--seconds N]  print the ticks the front's stream pushes (10 s unless said)
   issuer <key>                 cached SEC issuer profile from the same front lookup as DES
   curve                        the Treasury curve now, a month and a year ago, and the source it came from
   listings [query]             what the Rayforce front lists, with coverage
@@ -115,6 +116,7 @@ async fn run(args: &[String]) -> Result<String> {
         "search" => search(rest).await,
         "history" => history(rest).await,
         "quotes" => quotes(rest).await,
+        "stream" => stream(rest).await,
         "issuer" => issuer(rest).await,
         "curve" => curve().await,
         "listings" => listings(rest).await,
@@ -603,6 +605,35 @@ async fn quotes(args: &[String]) -> Result<String> {
     let mut out = note.map(|note| format!("{note}\n")).unwrap_or_default();
     out.push_str(&quotes_report(&keys, &sections));
     Ok(out)
+}
+
+/// Print the ticks the front's stream pushes for these keys, for a few seconds.
+async fn stream(args: &[String]) -> Result<String> {
+    let usage = || Usage("stream takes market keys, then optionally --seconds N".into());
+    let (words, seconds) = match args.iter().position(|a| a == "--seconds") {
+        Some(at) => {
+            let [_, n] = &args[at..] else { return Err(usage().into()) };
+            (&args[..at], n.parse::<u64>().ok().filter(|n| *n > 0).ok_or_else(usage)?)
+        }
+        None => (args, 10),
+    };
+    if words.is_empty() {
+        return Err(usage().into());
+    }
+    let keys: Vec<String> = words.iter().map(|a| tr_data::security(a).key()).collect();
+    let history = std::sync::Arc::new(
+        crate::rayforce_history::History::configured()?.context("Rayforce front is not configured")?,
+    );
+    let mut feed = history.stream(&keys).await.context("the front streams none of these keys")?;
+    let until = tokio::time::Instant::now() + std::time::Duration::from_secs(seconds);
+    let mut count = 0_u64;
+    while let Ok(Some(tick)) = tokio::time::timeout_at(until, feed.recv()).await {
+        let price = |p: Option<f64>| p.map_or_else(|| "-".to_string(), |p| p.to_string());
+        let (last, at) = tick.last.map_or((None, 0), |(p, ts)| (Some(p), ts));
+        println!("{}  last {} @ {at}  bid {}  ask {}", tick.symbol, price(last), price(tick.bid), price(tick.ask));
+        count += 1;
+    }
+    Ok(format!("{count} ticks in {seconds} s\n"))
 }
 
 /// The front quotes, keys eligible for the built-in provider, front address, and any front error.

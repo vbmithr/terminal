@@ -3383,7 +3383,7 @@ dependencies = [
 [[package]]
 name = "rayforce-rs-ipc"
 version = "0.1.0"
-source = "git+https://github.com/deepmarker/rayforce-rs-ipc?rev=4022e58e5343a9c77fc64584a3e1fdab7a2dffad#4022e58e5343a9c77fc64584a3e1fdab7a2dffad"
+source = "git+https://github.com/deepmarker/rayforce-rs-ipc?rev=35818fe03d17daa37f0d57de0f45f05df3eb3203#35818fe03d17daa37f0d57de0f45f05df3eb3203"
 
 [[package]]
 name = "rayon"

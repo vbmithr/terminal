@@ -58,6 +58,8 @@ impl PricePreview {
 }
 
 pub enum Request {
+    /// Have the quotes of these keys pushed, in place of whichever were asked for before.
+    Stream(Vec<String>),
     Options {
         pane: PaneId,
         symbol: String,
@@ -171,6 +173,8 @@ pub struct Profile {
 }
 
 pub enum Response {
+    /// A pushed change of a quote.
+    Tick(crate::rayforce_history::Tick),
     Options {
         pane: PaneId,
         symbol: String,
@@ -514,10 +518,18 @@ impl Worker {
             });
         }
 
+        let (stream_tx, stream_rx) = tokio::sync::watch::channel(Vec::new());
+        rt.spawn(stream_quotes(shared.clone(), stream_rx));
+
         // Request dispatcher: every request runs as its own task.
         let s = shared.clone();
         rt.spawn(async move {
             while let Some(req) = req_rx.recv().await {
+                // The newest set of streamed keys wins, so it is taken in the order sent.
+                if let Request::Stream(keys) = req {
+                    stream_tx.send_replace(keys);
+                    continue;
+                }
                 let s = s.clone();
                 tokio::spawn(async move { handle(&s, req).await });
             }
@@ -569,6 +581,38 @@ impl Worker {
 
     pub fn send(&self, req: Request) {
         let _ = self.tx.send(req);
+    }
+}
+
+/// How long before a subscription that could not be had is tried again.
+const STREAM_RETRY: Duration = Duration::from_secs(60);
+
+/// Pass on the pushed quotes of whichever keys were last asked for.
+async fn stream_quotes(s: Arc<Shared>, mut wanted: tokio::sync::watch::Receiver<Vec<String>>) {
+    loop {
+        let keys = wanted.borrow_and_update().clone();
+        let mut feed = match &s.rayforce {
+            Some(history) if !keys.is_empty() => history.stream(&keys).await,
+            _ => None,
+        };
+        let retry = feed.is_none() && !keys.is_empty();
+        loop {
+            tokio::select! {
+                changed = wanted.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                    break;
+                }
+                tick = async { match feed.as_mut() { Some(feed) => feed.recv().await, None => std::future::pending().await } } => {
+                    match tick {
+                        Some(tick) => s.send(Response::Tick(tick)),
+                        None => feed = None,
+                    }
+                }
+                () = tokio::time::sleep(STREAM_RETRY), if retry => break,
+            }
+        }
     }
 }
 
@@ -807,6 +851,7 @@ async fn handle(s: &Arc<Shared>, req: Request) {
             .unwrap_or_else(|| (None, Err("DES evaluation failed".into())));
             s.send(Response::Des { pane, symbol, requested, reloaded: reload, preview, source, result });
         }
+        Request::Stream(_) => unreachable!("the dispatcher takes it"),
         Request::Quotes(symbols) => match s.quotes(&symbols).await {
             Ok(quotes) => s.send(Response::Quotes { asked: symbols, quotes }),
             Err(e) => {
