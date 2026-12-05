@@ -641,26 +641,29 @@ impl History {
             return Ok(None);
         }
         let security = symbol.map(tr_data::security);
-        let crypto_supported = self.supports("front_crypto_news").await?;
-        let base = match symbol.filter(|_| crypto_supported) {
-            Some(key) => {
-                let served = self.served().await;
-                crypto_base(served.as_deref().and_then(|served| served.listing(key)), &tr_data::security(key))
-            }
+        let served = match symbol {
+            Some(_) => self.served().await,
             None => None,
         };
-        let request = match base {
-            Some(base) => {
-                let canonical = tr_core::Security::new(format!("{base}USD"), AssetClass::Crypto);
-                let name = canonical.name().and_then(|name| name.split_once(" / ")).map_or("", |(name, _)| name);
-                Value::List(vec![
-                    Value::Sym(Sym::intern("front_crypto_news")),
-                    Value::Str(base.clone()),
-                    Value::Str(name.to_owned()),
-                    Value::I64(25),
-                ])
-            }
-            None => Value::List(vec![
+        let listed = symbol.zip(served.as_deref()).and_then(|(key, served)| crypto_listing(served.listing(key)));
+        // A crypto key the front does not list is about the base of its pair.
+        let pair = security.as_ref().filter(|security| security.class == AssetClass::Crypto)
+            .and_then(|security| security.pair().map(|(base, _)| base));
+        let request = match (listed, pair) {
+            // What a listing of a crypto venue tracks (a coin, a stock, a commodity) is the front's to know.
+            (Some(listing), _) => Value::List(vec![
+                Value::Sym(Sym::intern("front_listing_news")),
+                listing.reference().value(),
+                Value::Str(coin_name(&listing.base)),
+                Value::I64(25),
+            ]),
+            (None, Some(base)) => Value::List(vec![
+                Value::Sym(Sym::intern("front_crypto_news")),
+                Value::Str(base.to_owned()),
+                Value::Str(coin_name(base)),
+                Value::I64(25),
+            ]),
+            (None, None) => Value::List(vec![
                 Value::Sym(Sym::intern("front_news")),
                 security.map_or(Value::Null, |security| Value::Str(security.ticker)),
                 Value::I64(25),
@@ -679,17 +682,18 @@ impl History {
     }
 }
 
-/// The asset whose headlines a market key wants: of a listing the front qualifies as crypto spot, perpetual or
-/// future, its base as the front says it (never read out of the symbol: `BTCUSDT BFU Perp` is about BTC, and no
-/// headline names BTCUSDT); of a crypto key the front does not list, the base of its pair.
-fn crypto_base(listing: Option<&Listing>, security: &tr_core::Security) -> Option<String> {
-    let listed = listing.filter(|listing| {
+/// The listing, among those the front's instrument handler qualifies, whose headlines are its base asset's: a
+/// crypto venue's spot pair, perpetual or future (`BTCUSDT BFU Perp` is about BTC, and no headline names BTCUSDT).
+fn crypto_listing(listing: Option<&Listing>) -> Option<&Listing> {
+    listing.filter(|listing| {
         listing.key.is_empty() && matches!(listing.kind.as_str(), "spot" | "perp" | "future") && !listing.base.is_empty()
-    });
-    match listed {
-        Some(listing) => Some(listing.base.clone()),
-        None => security.pair().filter(|_| security.class == AssetClass::Crypto).map(|(base, _)| base.to_owned()),
-    }
+    })
+}
+
+/// The name of a coin the catalog knows (`Bitcoin` for `BTC`), else empty.
+fn coin_name(base: &str) -> String {
+    let pair = tr_core::Security::new(format!("{base}USD"), AssetClass::Crypto);
+    pair.name().and_then(|name| name.split_once(" / ")).map_or_else(String::new, |(name, _)| name.to_owned())
 }
 
 fn decode_book(table: &Value, symbol: String) -> anyhow::Result<OrderBook> {
@@ -2368,16 +2372,17 @@ mod tests {
         let Value::List(asked) = &call[1] else { panic!("listings asked") };
         assert_eq!(asked.len(), 2, "the two served listings, not the unserved key");
     }
-    /// A perpetual's headlines are its base asset's, as the front qualifies it; a key it does not list falls back
-    /// to its own pair, and only a crypto one has that.
+    /// A crypto venue's listing has the headlines of its base asset, which the front qualifies; a stock or an
+    /// unqualified listing is not one.
     #[test]
-    fn headlines_of_a_crypto_listing_are_its_base_assets() {
+    fn headlines_of_a_crypto_listing_are_asked_by_listing() {
         let served = Served::from_rows(decode_listings(&listing_table()).expect("rows"));
-        let base = |key: &str| crypto_base(served.listing(key), &tr_data::security(key));
+        let base = |key: &str| crypto_listing(served.listing(key)).map(|listing| listing.base.clone());
         assert_eq!(base("BTCUSDT BFU Perp").as_deref(), Some("BTC"));
         assert_eq!(base("BTCUSDT BIN Curncy").as_deref(), Some("BTC"));
-        assert_eq!(base("ETHUSD Curncy").as_deref(), Some("ETH"));
         assert_eq!(base("AAPL US Equity"), None);
+        assert_eq!(coin_name("BTC"), "Bitcoin");
+        assert_eq!(coin_name("ORCL"), "");
     }
 
     /// An error value from the front (an upstream is away, a request refused) is an error with the front's own
