@@ -411,14 +411,14 @@ mod tests {
 
     #[test]
     fn bare_tickers_use_catalog_then_heuristics() {
-        assert_eq!(r("BTCUSD").class, AssetClass::Crypto);
+        assert_eq!(r("BTCUSD <CRNCY>").class, AssetClass::Crypto);
         assert_eq!(r("EURUSD").class, AssetClass::Fx);
         assert_eq!(r("AUDNZD").class, AssetClass::Fx);
         assert_eq!(r("SPX").class, AssetClass::Index);
         assert_eq!(r("US10Y").class, AssetClass::Govt);
         assert_eq!(r("ZZZQ").class, AssetClass::Equity);
         assert_eq!(r("PEPEUSD CRNCY").class, AssetClass::Crypto);
-        assert_eq!(r("btc/usd").ticker, "BTCUSD");
+        assert_eq!(r("eur/usd").ticker, "EURUSD");
         assert_eq!(r("brk/b").ticker, "BRK.B");
     }
 
@@ -500,6 +500,6 @@ mod tests {
         assert_eq!(Security::new("BTCUSDT", AssetClass::Crypto).pair(), Some(("BTC", "USDT")));
         assert_eq!(Security::new("USDJPY", AssetClass::Fx).decimals(150.0), 3);
         assert!(!Security::new("BTCUSD", AssetClass::Crypto).has_congress_trades());
-        assert_eq!(r("BTCUSD Curncy").name(), Some("Bitcoin / US Dollar"));
+        assert_eq!(r("EURUSD Curncy").name(), Some("Euro / US Dollar"));
     }
 }

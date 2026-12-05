@@ -236,8 +236,8 @@ mod tests {
     #[tokio::test]
     async fn class_aware_levels_and_quotes() {
         let p = SampleProvider::at(1_790_000_000, 500);
-        let q = p.quotes(&["BTCUSD Curncy".into(), "US10Y Govt".into(), "EURUSD Curncy".into()]).await.unwrap();
-        assert!(q[0].last > 10_000.0);
+        let q = p.quotes(&["SPX Index".into(), "US10Y Govt".into(), "EURUSD Curncy".into()]).await.unwrap();
+        assert!(q[0].last > 1_000.0);
         assert!(q[1].last > 0.0 && q[1].last < 20.0);
         assert!(q[2].last > 0.5 && q[2].last < 2.0);
     }

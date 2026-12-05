@@ -430,7 +430,7 @@ mod tests {
         assert_eq!(parse("CL1 <CMDTY>"), sym("CL1 Comdty"));
         assert_eq!(parse("SPX <INDEX>"), sym("SPX Index"));
         assert_eq!(parse("AAPL <EQUITY>"), sym("AAPL US Equity"));
-        assert_eq!(parse("btcusd"), sym("BTCUSD Curncy"));
+        assert_eq!(parse("eurusd"), sym("EURUSD Curncy"));
         // A yellow key makes a function-like word a ticker.
         assert_eq!(parse("LINE <EQUITY>"), sym("LINE US Equity"));
         assert_eq!(parse("LINE"), Some(Command::Function(Function::ChartType(ChartType::Line))));
@@ -450,7 +450,8 @@ mod tests {
         assert_eq!(bare_exchange_symbol("RSI"), None);
         assert_eq!(bare_exchange_symbol("5"), None);
         assert_eq!(bare_exchange_symbol("AAPL"), None, "a catalog listing");
-        assert_eq!(bare_exchange_symbol("BTCUSD"), None, "a catalog listing");
+        assert_eq!(bare_exchange_symbol("EURUSD"), None, "a catalog listing");
+        assert_eq!(bare_exchange_symbol("BTCUSD"), Some("BTCUSD".into()), "crypto is the front's to list");
         assert_eq!(bare_exchange_symbol("BTCUSDT BFU Perp"), None);
         assert_eq!(bare_exchange_symbol("xyz:AAPL"), None);
         assert_eq!(bare_exchange_symbol(""), None);
@@ -502,7 +503,7 @@ mod tests {
         assert_eq!(needs_check(&sym("DOGEEE"), &none), Some("DOGEEE US Equity".to_string()));
         // A catalog listing, a perp, or a symbol already checked opens at once.
         assert_eq!(needs_check(&sym("AAPL"), &none), None);
-        assert_eq!(needs_check(&sym("BTCUSD"), &none), None);
+        assert_eq!(needs_check(&sym("EURUSD"), &none), None);
         assert_eq!(needs_check(&sym("xyz:AAPL"), &none), None);
         let checked: HashSet<String> = ["XXXXX US Equity".to_string()].into();
         assert_eq!(needs_check(&sym("XXXXX"), &checked), None);

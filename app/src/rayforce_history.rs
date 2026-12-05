@@ -794,10 +794,24 @@ fn crypto_listing(listing: Option<&Listing>) -> Option<&Listing> {
     })
 }
 
-/// The name of a coin the catalog knows (`Bitcoin` for `BTC`), else empty.
+/// Coin names headlines are searched by, until the front knows them.
+const COIN_NAMES: [(&str, &str); 11] = [
+    ("BTC", "Bitcoin"),
+    ("ETH", "Ethereum"),
+    ("SOL", "Solana"),
+    ("XRP", "XRP"),
+    ("BNB", "BNB"),
+    ("DOGE", "Dogecoin"),
+    ("ADA", "Cardano"),
+    ("AVAX", "Avalanche"),
+    ("LINK", "Chainlink"),
+    ("LTC", "Litecoin"),
+    ("DOT", "Polkadot"),
+];
+
+/// The name of a coin (`Bitcoin` for `BTC`), else empty.
 fn coin_name(base: &str) -> String {
-    let pair = tr_core::Security::new(format!("{base}USD"), AssetClass::Crypto);
-    pair.name().and_then(|name| name.split_once(" / ")).map_or_else(String::new, |(name, _)| name.to_owned())
+    COIN_NAMES.iter().find(|(coin, _)| *coin == base).map_or_else(String::new, |(_, name)| (*name).to_owned())
 }
 
 fn decode_book(table: &Value, symbol: String) -> anyhow::Result<OrderBook> {

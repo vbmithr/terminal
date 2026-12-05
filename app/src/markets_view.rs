@@ -370,7 +370,6 @@ mod tests {
     fn overview_and_labels() {
         let keys = overview_keys();
         assert!(keys.contains(&"SPX Index".to_string()));
-        assert!(keys.contains(&"BTCUSD Curncy".to_string()));
         assert!(keys.contains(&"US10Y Govt".to_string()));
         assert!(keys.contains(&"CL1 Comdty".to_string()));
         assert_eq!(tenor_label(0.25), "3M");

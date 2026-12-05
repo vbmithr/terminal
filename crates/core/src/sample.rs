@@ -44,8 +44,8 @@ pub fn generate(symbol: &str, tf: Timeframe, count: usize, end_ts: i64) -> Vec<B
     generate_with(symbol, tf, count, end_ts, 20.0 + (seed_for(symbol) % 480) as f64, 0.30)
 }
 
-/// Like [`generate`] but for a security: the path ends near `level` (e.g. 65,000 for
-/// BTCUSD, 1.09 for EURUSD, 4.2 for a 10Y yield) with the asset class's typical volatility.
+/// Like [`generate`] but for a security: the path ends near `level` (e.g. 1.09 for EURUSD, 4.2 for
+/// a 10Y yield) with the asset class's typical volatility.
 pub fn for_security(sec: &crate::Security, tf: Timeframe, count: usize, end_ts: i64) -> Vec<Bar> {
     let level = crate::catalog::by_security(sec).map(|l| l.sample_level);
     let level = level.unwrap_or(20.0 + (seed_for(&sec.ticker) % 480) as f64);
@@ -117,8 +117,10 @@ mod tests {
     #[test]
     fn security_levels() {
         use crate::{AssetClass, Security};
-        let btc = for_security(&Security::new("BTCUSD", AssetClass::Crypto), Timeframe::D1, 300, 1_790_000_000);
-        assert!((btc.last().unwrap().close - 65_000.0).abs() < 1e-6);
+        let spx = Security::new("SPX", AssetClass::Index);
+        let bars = for_security(&spx, Timeframe::D1, 300, 1_790_000_000);
+        let level = crate::catalog::by_security(&spx).expect("listed").sample_level;
+        assert!((bars.last().unwrap().close - level).abs() < 1e-6);
         let tnx = for_security(&Security::new("US10Y", AssetClass::Govt), Timeframe::D1, 300, 1_790_000_000);
         assert!(tnx.iter().all(|b| b.low > 0.0 && b.high < 20.0));
         let fx = for_security(&Security::new("EURUSD", AssetClass::Fx), Timeframe::H1, 300, 1_790_000_000);

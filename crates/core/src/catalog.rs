@@ -15,21 +15,19 @@ pub enum Group {
     Futures,
     Rates,
     Fx,
-    Crypto,
     Commodities,
     Etfs,
     Stocks,
 }
 
 impl Group {
-    pub const OVERVIEW: [Group; 8] = [
+    pub const OVERVIEW: [Group; 7] = [
         Group::Americas,
         Group::Emea,
         Group::AsiaPac,
         Group::Futures,
         Group::Rates,
         Group::Fx,
-        Group::Crypto,
         Group::Commodities,
     ];
 
@@ -41,7 +39,6 @@ impl Group {
             Group::Futures => "EQUITY FUTURES",
             Group::Rates => "US TREASURIES",
             Group::Fx => "CURRENCIES",
-            Group::Crypto => "CRYPTO",
             Group::Commodities => "COMMODITIES",
             Group::Etfs => "ETFS",
             Group::Stocks => "STOCKS",
@@ -57,10 +54,6 @@ pub struct Listing {
     pub group: Group,
     /// Yahoo Finance chart symbol.
     pub yahoo: Option<&'static str>,
-    /// Binance spot symbol (crypto).
-    pub binance: Option<&'static str>,
-    /// Coinbase Exchange product id (crypto).
-    pub coinbase: Option<&'static str>,
     /// Tenor in years (Treasuries), for the yield curve. A Treasury yield has no provider symbol: the
     /// Rayforce front serves it (its listing `UST/<ticker>`), keyed `<ticker> Govt`.
     pub tenor_years: Option<f64>,
@@ -85,8 +78,6 @@ fn base(ticker: &'static str, class: AssetClass, name: &'static str, group: Grou
         name,
         group,
         yahoo: None,
-        binance: None,
-        coinbase: None,
         tenor_years: None,
         sample_level: level,
     }
@@ -101,21 +92,6 @@ fn yahoo(
     level: f64,
 ) -> Listing {
     Listing { yahoo: Some(y), ..base(ticker, class, name, group, level) }
-}
-
-fn crypto(
-    ticker: &'static str,
-    name: &'static str,
-    binance: &'static str,
-    coinbase: &'static str,
-    level: f64,
-) -> Listing {
-    Listing {
-        binance: Some(binance),
-        coinbase: Some(coinbase),
-        yahoo: None,
-        ..base(ticker, AssetClass::Crypto, name, Group::Crypto, level)
-    }
 }
 
 fn fx(ticker: &'static str, name: &'static str, level: f64) -> Listing {
@@ -209,18 +185,6 @@ pub static CATALOG: LazyLock<Vec<Listing>> = LazyLock::new(|| {
         fx("EURGBP", "Euro / British Pound", 0.85),
         fx("EURJPY", "Euro / Japanese Yen", 162.0),
         fx("USDINR", "US Dollar / Indian Rupee", 84.0),
-        // Crypto
-        crypto("BTCUSD", "Bitcoin / US Dollar", "BTCUSDT", "BTC-USD", 65000.0),
-        crypto("ETHUSD", "Ethereum / US Dollar", "ETHUSDT", "ETH-USD", 3000.0),
-        crypto("SOLUSD", "Solana / US Dollar", "SOLUSDT", "SOL-USD", 150.0),
-        crypto("XRPUSD", "XRP / US Dollar", "XRPUSDT", "XRP-USD", 0.6),
-        crypto("BNBUSD", "BNB / US Dollar", "BNBUSDT", "BNB-USD", 550.0),
-        crypto("DOGEUSD", "Dogecoin / US Dollar", "DOGEUSDT", "DOGE-USD", 0.12),
-        crypto("ADAUSD", "Cardano / US Dollar", "ADAUSDT", "ADA-USD", 0.45),
-        crypto("AVAXUSD", "Avalanche / US Dollar", "AVAXUSDT", "AVAX-USD", 30.0),
-        crypto("LINKUSD", "Chainlink / US Dollar", "LINKUSDT", "LINK-USD", 14.0),
-        crypto("LTCUSD", "Litecoin / US Dollar", "LTCUSDT", "LTC-USD", 75.0),
-        crypto("DOTUSD", "Polkadot / US Dollar", "DOTUSDT", "DOT-USD", 6.0),
         // ETFs
         yahoo("SPY", Etf, "SPDR S&P 500 ETF Trust", Etfs, "SPY", 600.0),
         yahoo("QQQ", Etf, "Invesco QQQ Trust", Etfs, "QQQ", 520.0),
@@ -343,7 +307,7 @@ mod tests {
         assert_eq!(keys.len(), n, "duplicate market keys");
         for l in CATALOG.iter() {
             // A Treasury tenor (it has a tenor in years) is the Rayforce front's: no provider symbol.
-            let has_source = l.yahoo.is_some() || l.binance.is_some() || l.tenor_years.is_some();
+            let has_source = l.yahoo.is_some() || l.tenor_years.is_some();
             assert!(has_source, "{} has no data source", l.ticker);
             assert!(l.sample_level > 0.0);
         }
@@ -352,8 +316,8 @@ mod tests {
 
     #[test]
     fn search_ranks_ticker_then_name() {
-        let r = search("btc", 5);
-        assert_eq!(r[0].ticker, "BTCUSD");
+        let r = search("aapl", 5);
+        assert_eq!(r[0].ticker, "AAPL");
         let r = search("gold", 5);
         assert!(r.iter().any(|l| l.ticker == "GC1") && r.iter().any(|l| l.ticker == "GLD"));
         let r = search("gold cmdty", 5);

@@ -489,13 +489,11 @@ fn default_true() -> bool {
     true
 }
 
-const DEFAULT_WATCHLIST: [&str; 11] = [
+const DEFAULT_WATCHLIST: [&str; 9] = [
     "SPX Index",
     "AAPL US Equity",
     "NVDA US Equity",
     "SPY US Equity",
-    "BTCUSD Curncy",
-    "ETHUSD Curncy",
     "EURUSD Curncy",
     "USDJPY Curncy",
     "US10Y Govt",
@@ -603,6 +601,8 @@ pub struct TerminalApp {
     quotes: HashMap<String, Quote>,
     /// The keys whose quotes are asked to be pushed, and the last tick of each.
     streamed: Vec<String>,
+    /// Quotes as last polled, untouched by pushed ticks: what DES shows.
+    snapshots: HashMap<String, Quote>,
     ticks: HashMap<String, crate::rayforce_history::Tick>,
     last_quotes: Option<Instant>,
     last_feed: Option<Instant>,
@@ -815,6 +815,7 @@ impl TerminalApp {
             watchlist: DEFAULT_WATCHLIST.map(String::from).to_vec(),
             quotes: HashMap::new(),
             streamed: Vec::new(),
+            snapshots: HashMap::new(),
             ticks: HashMap::new(),
             last_quotes: None,
             last_feed: None,
@@ -1243,6 +1244,7 @@ impl TerminalApp {
                     if quotes.len() > 20 {
                         self.wei_updated = Some(format!("updated {}", chrono::Local::now().format("%H:%M:%S")));
                     }
+                    merge_quotes(&mut self.snapshots, &asked, quotes.clone());
                     merge_quotes(&mut self.quotes, &asked, quotes);
                     // A poll's answer may be older than what has been pushed since it was asked.
                     for key in &asked {
@@ -1714,10 +1716,6 @@ impl TerminalApp {
         let visible_wl = self.sidebar_open || shown(&|k| matches!(k, PaneKind::Watchlist));
         // The quotes on screen are pushed where the front streams them; the polls below go on.
         let mut streamed: Vec<String> = if visible_wl { self.watchlist.clone() } else { Vec::new() };
-        streamed.extend(visible.iter().filter_map(|&i| match &self.panes[i].kind {
-            PaneKind::Description { symbol, .. } => Some(symbol.clone()),
-            _ => None,
-        }));
         streamed.sort();
         streamed.dedup();
         if streamed != self.streamed {

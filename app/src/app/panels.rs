@@ -425,7 +425,7 @@ impl TerminalApp {
             }
             PaneKind::Description { symbol, des, des_reload_error, preview, news, .. } => {
                 actions.extend(description(
-                    ui, symbol, self.worker.cached_listing(symbol), self.quotes.get(symbol), des.as_deref(),
+                    ui, symbol, self.worker.cached_listing(symbol), self.snapshots.get(symbol), des.as_deref(),
                     des_reload_error.as_deref(), preview.as_ref(), news.as_deref(),
                 ));
             }

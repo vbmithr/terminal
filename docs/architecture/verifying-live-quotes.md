@@ -155,8 +155,8 @@ terminal cli history "US10Y Govt" 5m --limit 2         # source: provider yahoo+
 
 Where the front advertises a stream (`front_stream` among the functions of `terminal cli describe`; the `rftp`
 settings are `QUOTES_BIND` and `RFTP_FRONT_STREAM_ADDRESS`), Terminal subscribes at the quotes service for the
-watchlist, open `DES` panes and followed charts, and lays what is pushed over the polls. Only listings the feed
-handler publishes get ticks. To watch them:
+watchlist and followed charts, and lays what is pushed over the polls. `DES` shows the quote as last polled and
+does not tick. Only listings the feed handler publishes get ticks. To watch them:
 
 ```sh
 terminal cli stream "BTCUSDT BIN Curncy" "ETHUSDT BIN Curncy" --seconds 10

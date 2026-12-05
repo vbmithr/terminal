@@ -944,8 +944,8 @@ mod tests {
 
     #[test]
     fn a_catalog_symbol_resolves_to_its_listing() {
-        let out = resolve_report("DOGEUSD", &FrontView::NotConfigured);
-        assert!(out.contains("DOGEUSD Curncy"), "{out}");
+        let out = resolve_report("EURUSD", &FrontView::NotConfigured);
+        assert!(out.contains("EURUSD Curncy"), "{out}");
         assert!(!out.contains("no entry"), "{out}");
         assert!(out.contains("opens      at once"), "{out}");
     }
@@ -960,13 +960,9 @@ mod tests {
     #[test]
     fn the_front_is_asked_about_the_key_the_chart_would_hold() {
         let front = up(&[("BFU/BTCUSDT", "BTCUSD Curncy")]);
-        assert!(resolve_report("BTCUSD", &front).contains("serves"), "an alias is served");
-        assert!(
-            resolve_report("BTCUSD", &front).contains("127.0.0.1:5017 serves"),
-            "{}",
-            resolve_report("BTCUSD", &front)
-        );
-        let out = resolve_report("ETHUSD", &front);
+        let out = resolve_report("BTCUSD <CRNCY>", &front);
+        assert!(out.contains("127.0.0.1:5017 serves"), "an alias is served: {out}");
+        let out = resolve_report("ETHUSD <CRNCY>", &front);
         assert!(out.contains("does not serve"), "{out}");
     }
 
@@ -1047,9 +1043,9 @@ mod tests {
 
     #[test]
     fn search_shows_what_the_dropdown_would() {
-        let out = search_report("DOGE", &[], false);
-        assert!(out.contains("DOGEUSD Curncy"), "{out}");
-        assert!(search_report("DOGEEE", &[], false).starts_with("0 suggestion(s)"));
+        let out = search_report("EURUSD", &[], false);
+        assert!(out.contains("EURUSD Curncy"), "{out}");
+        assert!(search_report("DOGE", &[], false).starts_with("0 suggestion(s)"));
     }
 
     #[test]
