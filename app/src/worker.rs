@@ -301,6 +301,17 @@ struct Shared {
 }
 
 impl Shared {
+    /// The newer bars of a chart: the front's, followed, when the chart's bars are the front's; else the provider's
+    /// live feed. A key the front serves at another timeframe takes none: a provider's bars are not mixed into it.
+    async fn live_feed(&self, symbol: &str, tf: Timeframe, since: i64) -> Option<tr_data::LiveFeed> {
+        if let Some(history) = &self.rayforce
+            && history.serves_at(symbol, tf).await
+        {
+            return history.follow(symbol, tf, since).await;
+        }
+        if self.rayforce_chart(symbol).await { None } else { self.provider.live(symbol, tf) }
+    }
+
     /// Whether the Rayforce front serves this chart's key. Its charts take no simulated live feed.
     async fn rayforce_chart(&self, symbol: &str) -> bool {
         match &self.rayforce {
@@ -979,14 +990,15 @@ async fn loaded(
         full: true,
         live: false,
     });
-    if !s.rayforce_chart(&symbol).await {
-        start_live(s.clone(), pane, generation, symbol, tf, limit);
-    }
+    start_live(s.clone(), pane, generation, symbol, tf, limit);
 }
 
 fn start_live(s: Arc<Shared>, pane: PaneId, generation: u64, symbol: String, tf: Timeframe, limit: usize) {
-    let Some(mut feed) = s.provider.live(&symbol, tf) else { return };
     rt::spawn(async move {
+        let Some(since) = current_series(&s, pane, generation).and_then(|bars| bars.last().map(|bar| bar.ts)) else {
+            return;
+        };
+        let Some(mut feed) = s.live_feed(&symbol, tf, since).await else { return };
         let started = std::time::Instant::now();
         let mut tick = rt::interval(Duration::from_millis(250));
         let mut dirty = false;

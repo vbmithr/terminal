@@ -20,10 +20,17 @@ use std::time::{Duration, Instant};
 use anyhow::Context as _;
 use rayforce_ipc::{Conn, ConnectOptions, Sym, Value, temporal};
 use tr_core::{AssetClass, Bar, Timeframe};
-use tr_data::{CurvePoint, NewsItem, OrderBook, Quote, SearchHit, YieldCurve, YieldCurves, pick_curves};
+use tr_data::{LiveFeed, CurvePoint, NewsItem, OrderBook, Quote, SearchHit, YieldCurve, YieldCurves, pick_curves};
 
 /// How long one request may take, connect and handshake included.
 const TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How often a chart's newest bars are asked for again: a listing with a live quote, and one published daily.
+const FOLLOW_LIVE: Duration = Duration::from_secs(5);
+const FOLLOW_PUBLISHED: Duration = Duration::from_secs(60);
+/// The bars asked for each time, and when more than that went by.
+const FOLLOW_PAGE: usize = 3;
+const FOLLOW_CATCH_UP: usize = 5000;
 pub(crate) const BINANCE_BOOK_SOURCE: &str = "Binance spot · Rayforce";
 
 /// How long the set of served keys is trusted before the front is asked again.
@@ -559,6 +566,51 @@ impl History {
     pub async fn fetch(&self, key: &str, tf: Timeframe, end: Option<i64>, limit: usize) -> anyhow::Result<Vec<Bar>> {
         let listing = self.resolve(key).await.with_context(|| format!("the Rayforce front does not serve {key}"))?;
         self.fetch_listing(&listing, tf, end, limit).await
+    }
+
+    /// The newer bars of a chart's key as they come: the front pushes nothing, so its newest bars are asked for
+    /// again, often for a listing with a live quote and seldom for one published daily. `since` is the open of the
+    /// chart's latest bar. The feed lasts until its receiver is dropped; a front that cannot be asked is asked again.
+    pub async fn follow(self: &Arc<Self>, key: &str, tf: Timeframe, since: i64) -> Option<LiveFeed> {
+        let live = self.served().await?.live.contains(key);
+        let every = if live { FOLLOW_LIVE } else { FOLLOW_PUBLISHED };
+        Some(self.follow_every(key.to_owned(), tf, since, every))
+    }
+
+    fn follow_every(self: &Arc<Self>, key: String, tf: Timeframe, mut since: i64, every: Duration) -> LiveFeed {
+        let (tx, rx) = tokio::sync::mpsc::channel(64);
+        let history = self.clone();
+        tr_data::rt::spawn(async move {
+            loop {
+                tokio::select! {
+                    () = tx.closed() => return,
+                    () = tr_data::rt::sleep(every) => {}
+                }
+                match history.newer(&key, tf, since).await {
+                    Ok(bars) => {
+                        for bar in bars {
+                            since = since.max(bar.ts);
+                            if tx.send(bar).await.is_err() {
+                                return;
+                            }
+                        }
+                    }
+                    Err(error) => tracing::debug!("following {key}: {error:#}"),
+                }
+            }
+        });
+        rx
+    }
+
+    /// The bars of `key` from the one opening at `since` on. A short page that does not reach back to it means more
+    /// went by than it holds (a laptop that slept, a front that was away): then a long one is asked for.
+    async fn newer(&self, key: &str, tf: Timeframe, since: i64) -> anyhow::Result<Vec<Bar>> {
+        let mut bars = self.fetch(key, tf, None, FOLLOW_PAGE).await?;
+        if bars.first().is_some_and(|first| first.ts > since) {
+            bars = self.fetch(key, tf, None, FOLLOW_CATCH_UP).await?;
+        }
+        bars.retain(|bar| bar.ts >= since);
+        Ok(bars)
     }
 
     /// A page of bars for a listing exactly.
@@ -2383,6 +2435,41 @@ mod tests {
         assert_eq!(base("AAPL US Equity"), None);
         assert_eq!(coin_name("BTC"), "Bitcoin");
         assert_eq!(coin_name("ORCL"), "");
+    }
+
+    /// The front pushes nothing, so a chart follows it by asking: the newest bars come through the feed, and when a
+    /// short page does not reach back to what the chart holds, a long one is asked for.
+    #[tokio::test]
+    async fn a_followed_chart_gets_newer_bars_and_fills_a_gap() {
+        let at = |s: i64| temporal::from_unix_nanos(s * 1_000_000_000).expect("in range");
+        let bars = |opens: &[i64]| {
+            let prices: Vec<f64> = opens.iter().map(|&s| s as f64).collect();
+            let table = Value::table([
+                ("ts", Value::Timestamps(opens.iter().map(|&s| at(s)).collect())),
+                ("open", Value::F64s(prices.clone())),
+                ("high", Value::F64s(prices.clone())),
+                ("low", Value::F64s(prices.clone())),
+                ("close", Value::F64s(prices.clone())),
+                ("volume", Value::F64s(prices)),
+            ])
+            .expect("bars table");
+            Value::Dict(
+                Box::new(Value::Syms(vec![Sym::intern("listing"), Sym::intern("bars")])),
+                Box::new(Value::List(vec![Value::Str("BIN/BTCUSDT".into()), table])),
+            )
+        };
+        let listings = listing_table();
+        // The short page starts after the chart's latest bar (60): the long one is asked for.
+        let (port, server) =
+            serve_many(vec![listings, bars(&[180, 240, 300]), bars(&[0, 60, 120, 180, 240, 300])]);
+        let history = Arc::new(History::at(&format!("127.0.0.1:{port}")).expect("address"));
+        assert!(history.serves("BTCUSDT BIN Curncy").await);
+        let mut feed = history.follow_every("BTCUSDT BIN Curncy".into(), Timeframe::M1, 60, Duration::from_millis(10));
+        for expected in [60, 120, 180, 240, 300] {
+            assert_eq!(feed.recv().await.expect("a bar").ts, expected);
+        }
+        drop(feed);
+        assert_eq!(server.join().expect("server").len(), 3);
     }
 
     /// An error value from the front (an upstream is away, a request refused) is an error with the front's own
